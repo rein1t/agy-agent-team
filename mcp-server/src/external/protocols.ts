@@ -4,6 +4,7 @@ export const EXTERNAL_PROTOCOLS = [
   "openai-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "codex-cli",
 ] as const;
 
 export type ExternalProtocol = (typeof EXTERNAL_PROTOCOLS)[number];

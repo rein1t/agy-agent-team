@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isJsonObject, type ConfigScope, type JsonObject } from "../state-files.js";
 import { isLoopbackHost, requestConfiguredJson, type ConfiguredJsonRequest } from "./configured-json.js";
 import { ConfiguredJsonError } from "./provider-diagnostic.js";
-import { DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
+import { assertCodexTarget, DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
 import {
   canonicalBase, configFiles, credentialValue, envNameMatches, envValue, fail, managedAlias, modelSettingsFields,
   nonControlText, parseBase, parseState, readState, settingsCredentials, usableKey,
@@ -11,7 +11,8 @@ import {
   MAX_KEY_LENGTH, MAX_OUTPUT_TOKENS, MAX_PROVIDERS, PROVIDER_ID, REASONING,
   type Credentials, type ProviderContext, type State, type StoredModel, type StoredProvider,
 } from "./provider-credentials.js";
-import { boundedInteger, getProviderPresets, MAX_CATALOG_MODELS, type ProviderCatalogModel, type ProviderPreset, type ProviderProtocol } from "./provider-presets.js";
+import { boundedInteger, codexCliModels, getProviderPresets, MAX_CATALOG_MODELS, type ProviderCatalogModel, type ProviderPreset, type ProviderProtocol } from "./provider-presets.js";
+import { probeCodexBinary } from "./codex-cli-adapter.js";
 
 export { createModelSettingsRedactor, resolveModelProviderCredential, type ProviderContext } from "./provider-credentials.js";
 
@@ -58,6 +59,7 @@ function assertPublicDraft(draft: ProviderDraft, baseUrl: string, hasSecret: (va
 }
 
 function providerCredentials(draft: z.output<typeof draftSchema>, url: URL, previous?: StoredProvider): Credentials {
+  if (draft.protocol === "codex-cli") assertCodexTarget(url.hostname, draft);
   if (isLoopbackHost(url.hostname)) return {};
   const sameOrigin = previous === undefined || new URL(previous.baseUrl).origin === url.origin;
   const apiKeyEnv = draft.apiKeyEnv || undefined;
@@ -80,7 +82,7 @@ function defaultAlias(provider: string, model: string): string {
 
 function checkWorkspaceDraft(global: State, draft: ProviderDraft, baseUrl: string, credentials: Credentials, previous?: StoredProvider): void {
   const guard = workspaceModelGuard(global.models, global.providers.values());
-  const target = { baseUrl, ...credentials };
+  const target = { protocol: LEGACY_PROTOCOLS[draft.protocol], baseUrl, ...credentials };
   const aliases = draft.models?.map((model) => model.alias ?? defaultAlias(draft.id, model.id)) ?? previous?.aliases ?? [];
   // An alias collision is the narrower, actionable conflict; check it before the
   // generic origin/ENV binding so the editor reports the right repair.
@@ -307,6 +309,10 @@ export async function discoverModelProvider(
     if (signal?.aborted) fail("Model provider request was cancelled.");
   };
   cancelled();
+  if (draft.protocol === "codex-cli") {
+    await probeCodexBinary(context.env ?? process.env, signal);
+    return { models: codexCliModels() };
+  }
   try {
     const payload = await request(catalogUrl(url, draft.protocol), options);
     cancelled();
@@ -337,7 +343,7 @@ export async function discoverModelProvider(
 
 export async function testModelProvider(
   context: ProviderContext, scope: ConfigScope, input: unknown, signal?: AbortSignal, request?: ConfiguredJsonRequest,
-): Promise<{ ok: true; modelCount: number }> {
+): Promise<{ ok: true; modelCount: number; models?: ProviderCatalogModel[] }> {
   const { models } = await discoverModelProvider(context, scope, input, signal, request);
-  return { ok: true, modelCount: models.length };
+  return { ok: true, modelCount: models.length, ...(isJsonObject(input) && input.protocol === "codex-cli" ? { models } : {}) };
 }

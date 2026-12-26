@@ -287,8 +287,8 @@ describe("provider preset settings", () => {
     const settings = listModelProviders(fixture(), "global");
     expect(settings.providers).toEqual([]);
     expect(settings.legacyCount).toBe(0);
-    expect(settings.presets).toHaveLength(32);
-    expect(new Set(settings.presets.map((preset) => preset.id)).size).toBe(32);
+    expect(settings.presets).toHaveLength(33);
+    expect(new Set(settings.presets.map((preset) => preset.id)).size).toBe(33);
     expect(settings.presets.find((preset) => preset.id === "deepseek")).toMatchObject({
       baseUrl: "https://api.deepseek.com/v1", apiKeyEnv: "DEEPSEEK_API_KEY",
       models: expect.arrayContaining([expect.objectContaining({ id: expect.any(String), contextWindow: expect.any(Number) })]),

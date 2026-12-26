@@ -127,7 +127,7 @@ describe('Batch 3 single-page and Node bundle slimming', () => {
     };
     const [original, packed] = await Promise.all([loadLocales(false), loadLocales(true)]);
     const keys = Object.keys(original.ZH_CN);
-    expect(keys).toHaveLength(1503);
+    expect(keys).toHaveLength(1504);
     expect(Object.keys(packed.EN)).toEqual(keys);
     for (const key of keys) expect(packed.EN[key], key).toBe(original.EN[key]);
     expect(packed.ZH_CN).toStrictEqual(original.ZH_CN);

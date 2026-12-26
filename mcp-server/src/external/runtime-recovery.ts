@@ -477,10 +477,13 @@ export class RuntimeRecovery {
   private async loadResumeMessages(record: MemberRecord): Promise<{ messages: AgentMessage[]; count: number }> {
     let entries: readonly TranscriptEntry[] = [];
     try {
-      const total = await record.transcript.nextIndex();
-      const afterIndex = Math.max(-1, total - MAX_TRANSCRIPT_PAGE - 1);
-      const page = await record.transcript.read(afterIndex, MAX_TRANSCRIPT_PAGE);
+      let page = await record.transcript.readTail(MAX_TRANSCRIPT_PAGE);
       entries = page.entries;
+      for (let pages = 1; pages < 5 && page.has_older && page.entries.length; pages++) {
+        if (page.entries.some(entry => entry.role === "user" && entry.blocks.some(block => block.kind === "text" && block.text.trim()))) break;
+        page = await record.transcript.readBefore(page.entries[0]!.index, MAX_TRANSCRIPT_PAGE);
+        entries = [...page.entries, ...entries];
+      }
     } catch {
       entries = [];
     }

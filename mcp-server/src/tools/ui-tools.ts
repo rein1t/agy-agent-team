@@ -10,6 +10,7 @@ import { archiveBoard, isBoardArchived, isTempWorkspacePath, pickPreferredBoard,
 import type { TaskBoard } from '../task-board.js';
 import { normalizeBoardId, TeamError } from '../types.js';
 import { MAX_MODEL_ALIAS_LENGTH, WORKSPACE_TOOL_NAMES } from '../external/config.js';
+import { PROVIDER_PROTOCOLS } from '../external/provider-presets.js';
 import { memberCapability, replaceMemberContinuationEvidence, replaceMemberRuntimeEvidence, type MemberCapabilitySource } from '../external/member-capabilities.js';
 import { REDACTED, type Redactor } from '../external/redaction-shapes.js';
 import { wakeSidecarSettings } from '../wake-queue.js';
@@ -106,7 +107,7 @@ const uiKeyEnv = z.string().max(128).optional();
 const priceRate = z.number().min(0).max(100_000).optional();
 const uiModelDraft = z.strictObject({
   id: uiSettingsId, displayName: z.string().min(1).max(128),
-  protocol: z.enum(['openai-completions', 'openai-responses', 'anthropic', 'google']),
+  protocol: z.enum(PROVIDER_PROTOCOLS),
   baseUrl: z.string().min(1).max(4096), apiKeyEnv: uiKeyEnv, apiKey: uiWriteOnlyKey,
   clearKey: z.boolean().optional(), presetId: uiSettingsId.optional(),
   models: z.array(z.strictObject({

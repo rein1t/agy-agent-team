@@ -3,11 +3,11 @@ import type { RedactionRuleObserver } from "./redaction-shapes.js";
 import { z } from "zod";
 import { ConfigFiles, isJsonObject, type ConfigScope, type JsonObject } from "../state-files.js";
 import { TeamError } from "../types.js";
-import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, isModelAlias, WORKSPACE_TOOL_NAMES, workspaceModelGuard, type ExternalProtocol, type Redactor } from "./config.js";
+import { assertCodexTarget, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, isModelAlias, WORKSPACE_TOOL_NAMES, workspaceModelGuard, type ExternalProtocol, type Redactor } from "./config.js";
 import { isLoopbackHost, parseConfiguredEndpoint } from "./configured-json.js";
 
 // On-disk validation limits; do not import the preset catalog to read credentials.
-const PROVIDER_PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google"] as const;
+const PROVIDER_PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number];
 export const MAX_ENABLED_MODELS = 64;
 const MAX_MODEL_ID_LENGTH = 200;
@@ -33,6 +33,7 @@ export const LEGACY_PROTOCOLS = {
   "openai-responses": "openai-responses",
   anthropic: "anthropic-messages",
   google: "google-generative-ai",
+  "codex-cli": "codex-cli",
 } as const satisfies Record<ProviderProtocol, ExternalProtocol>;
 
 export const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
@@ -106,7 +107,7 @@ function createStoredSchemas() {
     aliases: z.array(z.string().refine(managedAlias)).max(MAX_ENABLED_MODELS),
   });
   const flatModel = z.strictObject({
-    protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"]),
+    protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "codex-cli"]),
     baseUrl: metadataFields.baseUrl,
     modelId,
     ...storedCredentials,
@@ -172,6 +173,7 @@ export function parseState(value: JsonObject): State {
     const model = parsed.data;
     // Support the existing registry shape and its optional defaults.
     const url = parseBase(model.baseUrl);
+    if (model.protocol === "codex-cli") assertCodexTarget(url.hostname, model);
     if ((!isLoopbackHost(url.hostname) && model.apiKey === undefined && model.apiKeyEnv === undefined)
       || (model.maxTokens ?? DEFAULT_MAX_TOKENS) > (model.contextWindow ?? DEFAULT_CONTEXT_WINDOW)) return malformed();
     models.set(alias, { ...model, baseUrl: canonicalBase(url) });
@@ -184,6 +186,7 @@ export function parseState(value: JsonObject): State {
     if (!PROVIDER_ID.test(id) || !parsed.success) return malformed();
     const provider = parsed.data;
     const url = parseBase(provider.baseUrl);
+    if (provider.protocol === "codex-cli") assertCodexTarget(url.hostname, provider);
     const baseUrl = canonicalBase(url);
     if (!isLoopbackHost(url.hostname) && provider.apiKey === undefined && provider.apiKeyEnv === undefined) return malformed();
     for (const alias of provider.aliases) {

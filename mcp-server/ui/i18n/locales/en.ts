@@ -215,6 +215,7 @@ export const EN: Record<I18nKey, string> = {
   "backend.providerPreset.category.local": "Local Inference",
   "backend.providerPreset.category.official": "Official Flagship",
   "backend.providerPreset.displayName.hunyuan": "Tencent Hunyuan",
+  "backend.providerPreset.displayName.codex-cli": "Codex CLI (Local Subscription)",
   "backend.providerPreset.displayName.lmstudio": "LM Studio (Local)",
   "backend.providerPreset.displayName.minimax-cn": "MiniMax (China)",
   "backend.providerPreset.displayName.minimax-global": "MiniMax (Global)",

@@ -64,8 +64,9 @@ export interface ModelSettingsPanel {
   dispose(): void;
 }
 
-const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google"] as const;
+const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
 const PROTOCOL_LABELS: Record<Protocol, string> = {
+  "codex-cli": "Codex CLI (Local Subscription)",
   "openai-completions": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",

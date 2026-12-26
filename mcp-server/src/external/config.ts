@@ -530,7 +530,7 @@ function positiveInteger(value: unknown, field: string, where: string, max: numb
  * case-insensitive, but a snapshot copied into a plain object is not, so an injected
  * snapshot is searched case-insensitively there as well; an exact match always wins.
  */
-function readEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+export function readEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const direct = env[name];
   if (typeof direct === "string") return direct;
   if (process.platform !== "win32") return undefined;
@@ -541,6 +541,12 @@ function readEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined 
     if (typeof value === "string") return value;
   }
   return undefined;
+}
+
+export function assertCodexTarget(hostname: string, credentials: { apiKey?: unknown; apiKeyEnv?: unknown }): void {
+  if (!isLoopbackHost(hostname) || credentials.apiKey !== undefined || credentials.apiKeyEnv !== undefined) {
+    fail("codex-cli requires a loopback baseUrl without apiKey or apiKeyEnv", { field: "protocol" });
+  }
 }
 
 /**
@@ -701,6 +707,7 @@ function parseEntry(
   const protocol = protocolValue as ExternalProtocol;
 
   const { baseUrl, origin } = normalizeBaseUrl(raw.baseUrl, where);
+  if (protocol === "codex-cli") assertCodexTarget(new URL(baseUrl).hostname, raw);
   const modelId = normalizeModelId(raw.modelId, where);
 
   let apiKeyEnv: string | undefined;
@@ -1006,10 +1013,14 @@ function summarizeEntry(entry: ParsedEntry, redact: Redactor): ModelSummary {
   return Object.freeze(summary);
 }
 
-interface ModelTarget {
+interface CredentialTarget {
   readonly baseUrl: string;
   readonly apiKey?: string;
   readonly apiKeyEnv?: string;
+}
+
+interface ModelTarget extends CredentialTarget {
+  readonly protocol: string;
 }
 
 /** ENV names are compared case-insensitively on Windows, exactly like readEnvValue. */
@@ -1026,11 +1037,11 @@ function envBindingKey(name: string): string {
  * gateway or proxy endpoint that happens to share the origin. */
 export function workspaceModelGuard(
   models: Iterable<readonly [string, ModelTarget]>,
-  providers: Iterable<ModelTarget> = [],
+  providers: Iterable<CredentialTarget> = [],
 ): (target: ModelTarget, alias?: string) => void {
   const aliases = new Map<string, ModelTarget>();
   const boundEnvs = new Map<string, Set<string>>();
-  const bind = (target: ModelTarget): void => {
+  const bind = (target: CredentialTarget): void => {
     const origin = new URL(target.baseUrl).origin;
     const names = boundEnvs.get(origin) ?? new Set<string>();
     if (target.apiKeyEnv !== undefined) names.add(envBindingKey(target.apiKeyEnv));
@@ -1043,6 +1054,10 @@ export function workspaceModelGuard(
   for (const provider of providers) bind(provider);
   return (target, alias) => {
     const global = alias === undefined ? undefined : aliases.get(alias.toLowerCase());
+    if (global && target.protocol !== global.protocol) {
+      fail("workspace models config cannot override protocol for a globally defined alias; edit global models.json instead",
+        { field: "workspace_models_config", reason: "workspace_credential_override_forbidden" });
+    }
     if (global && (target.baseUrl !== global.baseUrl || target.apiKeyEnv !== global.apiKeyEnv || target.apiKey !== global.apiKey)) {
       fail("workspace models config cannot override baseUrl, apiKeyEnv, or apiKey for a globally defined alias; edit global models.json instead",
         { field: "workspace_models_config", reason: "workspace_credential_override_forbidden" });
@@ -1062,12 +1077,12 @@ export function workspaceModelGuard(
 }
 
 function entryTarget(entry: ParsedEntry): ModelTarget {
-  return { baseUrl: entry.config.baseUrl, apiKeyEnv: entry.apiKeyEnv, apiKey: entry.apiKeyLiteral };
+  return { protocol: entry.config.protocol, baseUrl: entry.config.baseUrl, apiKeyEnv: entry.apiKeyEnv, apiKey: entry.apiKeyLiteral };
 }
 
 // A provider saved globally with zero enabled models still configures (and, with
 // apiKeyEnv, binds a credential to) its origin.
-function globalProviderTargets(document: unknown): ModelTarget[] {
+function globalProviderTargets(document: unknown): CredentialTarget[] {
   if (!isPlainObject(document) || !isPlainObject(document.providers)) return [];
   return Object.values(document.providers).flatMap((provider) => {
     if (!isPlainObject(provider) || provider.baseUrl === undefined) return [];
@@ -1092,6 +1107,10 @@ function providerCredentials(document: unknown): { secrets: string[]; envNames: 
   const envNames = new Set<string>();
   for (const provider of Object.values(document.providers)) {
     if (!isPlainObject(provider)) continue;
+    if (provider.protocol === "codex-cli") {
+      const { baseUrl } = normalizeBaseUrl(provider.baseUrl, "Codex CLI provider");
+      assertCodexTarget(new URL(baseUrl).hostname, provider);
+    }
     for (const field of PROVIDER_CREDENTIAL_FIELDS) {
       const value = provider[field];
       if (typeof value === "string" && value.trim().length > 0 && value.length <= MAX_CREDENTIAL_LENGTH && !CONTROL_CHARACTER.test(value)) {

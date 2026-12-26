@@ -11,6 +11,7 @@ import { TeamError, type CompactTaskView } from "../types.js";
 import { MAX_MODEL_ALIAS_LENGTH } from "./config.js";
 import type { ExternalModelConfig, ModelRegistry, Redactor, WorkspaceToolName } from "./config.js";
 import { createExternalModel } from "./model-factory.js";
+import { createCodexStreamFn } from "./codex-cli-adapter.js";
 import { buildForkHandoff } from "./runtime-context.js";
 import type { KillResult, SpawnMemberArgs, SpawnResult, SwitchModelResult } from "./runtime-contracts.js";
 import type { RuntimeDelivery } from "./runtime-delivery.js";
@@ -26,18 +27,29 @@ import type { RuntimeRuns } from "./runtime-runs.js";
 import {
   EXTERNAL_DIR_NAME, MAX_ERROR_LENGTH, MAX_JSONL_FIELD_LENGTH, MEMBER_ID_PREFIX, MEMBER_KILLED_REASON,
   ORPHAN_REVIEW_WORKER_PREFIX, checkPromptSize, collectTaskRefs, combineSignals, ensureDirectory,
-  memberKilled, memberNotFound, nowIso, samePath, toError,
+  MemberTranscript, memberKilled, memberNotFound, nowIso, samePath, toError,
   type BoardState, type MemberRecord, type NormalizedSpawnArgs, type WorkspaceLease,
 } from "./runtime-state.js";
 import type { RuntimeTools } from "./runtime-tools.js";
 import { emptyUsageTotals, type ModelUsageBucket } from "./runtime-usage.js";
 import { MAX_ROLE_PROMPT_LENGTH, intersectAllowedTools, normalizeMemberId, validateSpawnArgs } from "./runtime-validation.js";
-import { TranscriptStore } from "./transcripts.js";
 import { prepareWorkspace, type PreparedWorkspaceCleanup } from "./workspace-tools.js";
 
 const REVIEWER_WORKSPACE_TOOLS = new Set<WorkspaceToolName>([
   "read_file", "list_dir", "grep_search", "find_files", "git_status", "git_diff",
 ]);
+
+function codexReadOnly(
+  member: Pick<MemberRecord, "readOnly" | "reviewTaskId">, tools: readonly WorkspaceToolName[],
+): boolean {
+  if (member.readOnly || member.reviewTaskId !== undefined) return true;
+  if (tools.includes("run_command")) return false;
+  if (tools.includes("write_file") || tools.includes("edit_file")) {
+    throw runtimeError("TEAM_INVALID_ARGUMENT",
+      "Writable Codex CLI cannot restrict shell access without run_command. Enable run_command or use read-only tools.");
+  }
+  return true;
+}
 
 /** How long shutdown waits for one aborted run to settle. */
 const IDLE_TIMEOUT_MS = 5000;
@@ -63,6 +75,7 @@ interface RuntimeMembersDependencies {
   boardState(board: TaskBoard): BoardState;
   loadRegistry(state: BoardState, configWorkspaceRoot?: string): ModelRegistry;
   noteActivity(record: MemberRecord, state: ActivityState, tool?: string): void;
+  batchActivity(state: BoardState): void;
   markDirty(state: BoardState): void;
   flushActivity(state: BoardState): Promise<void>;
   notifyWaiters(state: BoardState): void;
@@ -316,6 +329,8 @@ export class RuntimeMembers {
     }
     const modelCredential = registry.getApiKey(config.alias);
     const external = createExternalModel(config, modelCredential);
+    const allowedTools = intersectAllowedTools(config.allowedTools, record.allowedTools);
+    if (config.protocol === "codex-cli") codexReadOnly(record, allowedTools);
     // The per-model runtime policy and turn budget belong to the model, not to the
     // member: re-resolve them for the target so a switch never keeps the old model's
     // defaults (and an explicit spawn maxTurns still wins).
@@ -338,13 +353,11 @@ export class RuntimeMembers {
     this.deps.metering.switchModelBudget(record, resolvedMaxTurns);
     record.defaultEffort = config.reasoningEffort ?? "off";
     record.turnEffort = record.initialEffort ?? record.defaultEffort;
-    // Re-intersect allowed tools with the new model's policy so stricter models never inherit extra tools.
-    record.allowedTools = intersectAllowedTools(config.allowedTools, record.allowedTools);
-    record.containsConfiguredCredential = (text) => registry.containsConfiguredCredential(text);
+    record.allowedTools = allowedTools;
+    record.addRedactor(redact, registry);
     // A per-member or runtime test seam keeps its fake stream; only the descriptor changes.
-    record.streamFn = external.streamFn;
     agent.state.model = external.model;
-    agent.state.tools = this.deps.tools.buildTools(state, record);
+    agent.state.tools = this.bindModel(record, external);
     const [first, ...history] = agent.state.messages;
     if (first?.role === "system") {
       agent.state.messages = [
@@ -397,6 +410,10 @@ export class RuntimeMembers {
     streamFn: StreamFn,
     registry: ModelRegistry,
   ): MemberRecord {
+    if (config.protocol === "codex-cli") codexReadOnly(request, allowedTools);
+    const redactors = [redact];
+    const credentialChecks = [registry.containsConfiguredCredential];
+    const memberRedact: Redactor = text => redactors.reduce((value, apply) => apply(value), text);
     const policy = resolveRuntimePolicy({
       workspaceRoot: request.toolWorkspaceRoot ?? state.workspaceRoot,
       ...(this.deps.home === undefined ? {} : { home: this.deps.home }),
@@ -437,9 +454,13 @@ export class RuntimeMembers {
       ...(request.renderedReview ? { renderedReview: true as const } : {}),
       allowedTools,
       workspaceMode: request.workspaceMode,
-      redact,
-      containsConfiguredCredential: (text) => registry.containsConfiguredCredential(text),
-      transcript: new TranscriptStore(state.workspaceRoot, state.boardId, memberId, redact, state.stateDir),
+      redact: memberRedact,
+      addRedactor(next, source) {
+        redactors.push(next);
+        credentialChecks.push(source.containsConfiguredCredential);
+      },
+      containsConfiguredCredential: text => credentialChecks.some(check => check(text)),
+      transcript: new MemberTranscript(state.workspaceRoot, state.boardId, memberId, memberRedact, state.stateDir),
       transcriptBase: 0,
       maxTurns: resolvedMaxTurns,
       promptTurnLimit: resolvedMaxTurns,
@@ -541,6 +562,32 @@ export class RuntimeMembers {
     }
   }
 
+  private bindModel(record: MemberRecord, external: { model: Model<Api>; streamFn: StreamFn }) {
+    if (record.protocol !== "codex-cli") {
+      delete record.codexThreadId;
+      record.streamFn = external.streamFn;
+      return this.deps.tools.buildTools(record.state, record);
+    }
+    const effectiveReadOnly = codexReadOnly(record, record.allowedTools);
+    record.streamFn = createCodexStreamFn(external.model, {
+      cwd: record.workspacePath, env: this.deps.env, name: record.name, rolePrompt: record.rolePrompt,
+      readOnly: effectiveReadOnly, allowedTools: record.allowedTools,
+      reviewer: record.reviewTaskId !== undefined, threadId: record.codexThreadId,
+      reasoningEffort: record.defaultEffort, redact: record.redact,
+      onThreadId: id => { record.codexThreadId = id; },
+      onActivity: (state, tool) => this.deps.noteActivity(record, state, tool),
+      onModifiedFile: file => record.modifiedFiles.add(file),
+      onPublishedReply: reply => record.transcript.markPublished(reply),
+      onTranscriptMessage: (message, progress) => {
+        record.transcriptDiverged = true;
+        record.transcript.appendStep(message, progress);
+        record.updatedAt = Date.now();
+        this.deps.batchActivity(record.state);
+      },
+    });
+    return [];
+  }
+
   private async setupMember(
     state: BoardState,
     record: MemberRecord,
@@ -566,7 +613,7 @@ export class RuntimeMembers {
       record.workspaceLease = prepared;
       record.workspacePath = prepared.path;
       if (record.killed) throw memberKilled(record.memberId, record.redact);
-      const tools = this.deps.tools.buildTools(state, record);
+      const tools = this.bindModel(record, external);
       const agent = new Agent({
         initialState: {
           systemPrompt: buildSystemPrompt(this.deps.policyText, record, tools),

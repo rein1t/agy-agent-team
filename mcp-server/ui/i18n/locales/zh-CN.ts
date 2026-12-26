@@ -213,6 +213,7 @@ export const ZH_CN = {
   "backend.providerPreset.category.local": "本地推理",
   "backend.providerPreset.category.official": "官方主力",
   "backend.providerPreset.displayName.hunyuan": "腾讯混元",
+  "backend.providerPreset.displayName.codex-cli": "Codex CLI (本地订阅)",
   "backend.providerPreset.displayName.lmstudio": "LM Studio (本地)",
   "backend.providerPreset.displayName.minimax-cn": "MiniMax (国内)",
   "backend.providerPreset.displayName.minimax-global": "MiniMax (国际)",

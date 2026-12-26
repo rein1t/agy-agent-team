@@ -16,7 +16,7 @@ import type { ExternalMemberStatus } from "./runtime-projection.js";
 import type { RunFile } from "./runtime-run-file.js";
 import type { ModelUsageBucket, UsageTotals } from "./runtime-usage.js";
 import type { validateSpawnArgs } from "./runtime-validation.js";
-import type { TranscriptStore } from "./transcripts.js";
+import { TranscriptStore } from "./transcripts.js";
 import type { PreparedWorkspace } from "./workspace-tools.js";
 
 // Cross-role state is shared by identity. Services own its transitions, not their own copies.
@@ -73,6 +73,28 @@ export interface QueuedReworkOrigin {
 }
 type ReviewReply = ReturnType<typeof reviewReply>;
 
+export class MemberTranscript extends TranscriptStore {
+  private publishedReply?: object;
+  private progressSaved?: Promise<boolean>;
+
+  appendStep(message: unknown, progress = false): void {
+    this.append([message]);
+    if (progress) this.progressSaved = this.flush().then(() => true, () => false);
+  }
+
+  async markPublished(reply: object): Promise<void> {
+    if (await this.progressSaved) this.publishedReply = reply;
+  }
+
+  override append(messages: readonly unknown[]): void {
+    if (this.publishedReply && messages.length === 1 && messages[0] === this.publishedReply) {
+      delete this.publishedReply;
+      return;
+    }
+    super.append(messages);
+  }
+}
+
 export interface MemberRecord {
   readonly state: BoardState;
   readonly board: TaskBoard;
@@ -87,15 +109,18 @@ export interface MemberRecord {
   config: ExternalModelConfig;
   /** Provider stream bound to the current model's credential. */
   streamFn: StreamFn;
+  codexThreadId?: string;
   readonly rolePrompt: string;
   readonly initialMessage: string;
   readonly renderedReview?: true;
   allowedTools: readonly WorkspaceToolName[];
   readonly workspaceMode: "inherit" | "worktree";
   readonly redact: Redactor;
+  addRedactor(redact: Redactor, registry: ModelRegistry): void;
   containsConfiguredCredential: ModelRegistry["containsConfiguredCredential"];
-  readonly transcript: TranscriptStore;
+  readonly transcript: MemberTranscript;
   transcriptBase: number;
+  transcriptDiverged?: boolean;
   /** Cumulative turn budget; continueMember() raises it in place. */
   maxTurns: number;
   /** Per-prompt / per-continuation turn allowance enforced against `turnsThisPrompt`. */
@@ -248,7 +273,7 @@ export function combineSignals(primary: AbortSignal, secondary: AbortSignal | un
 export function checkPromptSize(record: MemberRecord, text: string): void {
   if (text.length <= 128) return;
   const estimate = Math.ceil(text.length / 4);
-  const rate = record.config.pricing?.input ?? 0;
+  const rate = record.protocol === "codex-cli" ? 0 : record.config.pricing?.input ?? 0;
   const dimension = record.configuredMaxTotalTokens !== undefined && estimate >= record.configuredMaxTotalTokens
     ? "tokens" : record.configuredMaxCostUsd !== undefined && estimate * rate / 1_000_000 >= record.configuredMaxCostUsd
       ? "cost" : null;
