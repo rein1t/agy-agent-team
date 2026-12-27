@@ -1,7 +1,12 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ProviderCatalogModel } from "../provider-presets.js";
+import { agyAdapter } from "./adapters/agy.js";
+import { claudeAdapter } from "./adapters/claude.js";
 import { codexAdapter } from "./adapters/codex.js";
+import { dshAdapter } from "./adapters/dsh.js";
+import { geminiAdapter } from "./adapters/gemini.js";
+import { opencodeAdapter } from "./adapters/opencode.js";
 import type { CliMember } from "./prompt.js";
 import { CLI_PROTOCOLS, isCliProtocol, type CliProtocol } from "./protocol-metadata.js";
 
@@ -33,6 +38,11 @@ export interface CliAdapterDescriptor<P extends string = CliProtocol> {
 
 const adapters: Readonly<Record<CliProtocol, CliAdapterDescriptor>> = {
   [codexAdapter.protocol]: Object.freeze(codexAdapter),
+  [agyAdapter.protocol]: Object.freeze(agyAdapter),
+  [geminiAdapter.protocol]: Object.freeze(geminiAdapter),
+  [claudeAdapter.protocol]: Object.freeze(claudeAdapter),
+  [opencodeAdapter.protocol]: Object.freeze(opencodeAdapter),
+  [dshAdapter.protocol]: Object.freeze(dshAdapter),
 };
 
 export function getCliAdapter(protocol: CliProtocol): CliAdapterDescriptor;

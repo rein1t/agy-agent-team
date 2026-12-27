@@ -10,6 +10,8 @@ import { assertCliArguments, resolveCliBinary, windowsCmdArguments } from "../sr
 import { CliTurnSession, MAX_LINE, normalizeCliUsage, readBoundedLines, type CliTurnEvent } from "../src/external/cli/jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess, startCliProcess } from "../src/external/cli/process.js";
 import { CLI_PROTOCOLS, getCliAdapter, listCliAdapters } from "../src/external/cli/registry.js";
+import { loadModelRegistry } from "../src/external/config.js";
+import { EXTERNAL_PROTOCOLS, PROVIDER_PROTOCOLS } from "../src/external/protocols.js";
 import { saveModelProvider } from "../src/external/provider-settings.js";
 import { ExternalRuntime } from "../src/external/runtime.js";
 import { TaskBoard } from "../src/task-board.js";
@@ -305,11 +307,49 @@ describe("CLI turn boundaries", () => {
   });
 });
 
+it("registers all local CLI adapters in both protocol lists", () => {
+  const protocols = ["codex-cli", "agy-cli", "gemini-cli", "claude-cli", "opencode-cli", "dsh-cli"] as const;
+  expect(CLI_PROTOCOLS).toEqual(protocols);
+  expect(EXTERNAL_PROTOCOLS).toEqual(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", ...protocols]);
+  expect(PROVIDER_PROTOCOLS).toEqual(["openai-completions", "openai-responses", "anthropic", "google", ...protocols]);
+  const adapters = listCliAdapters();
+  expect(adapters.map(adapter => adapter.protocol)).toEqual(protocols);
+  for (const adapter of adapters) {
+    expect(adapter).toBe(getCliAdapter(adapter.protocol));
+    expect(Object.isFrozen(adapter)).toBe(true);
+  }
+});
+
+it.each([
+  ["global", "models"],
+  ["workspace", "models"],
+  ["global", "providers"],
+  ["workspace", "providers"],
+] as const)("redacts host CLI credentials, not mode flags, for %s %s", (layer, kind) => {
+  const env = {
+    GEMINI_API_KEY: "fixture-gemini-value-abcdefgh",
+    ANTHROPIC_API_KEY: "fixture-anthropic-value-ijklmnop",
+    GOOGLE_GENAI_USE_VERTEXAI: "true",
+    CLAUDE_CODE_USE_BEDROCK: "1",
+  };
+  const options = { globalConfigPath: join(root, "global.json"), env };
+  const workspaceDir = join(root, ".agent-team");
+  const file = layer === "global" ? options.globalConfigPath : join(workspaceDir, "models.json");
+  const records = Object.fromEntries((["gemini-cli", "claude-cli"] as const).map(protocol => {
+    const { defaultBaseUrl: baseUrl } = getCliAdapter(protocol);
+    return [protocol, { protocol, baseUrl, ...(kind === "models" ? { modelId: "default" } : {}) }];
+  }));
+  const flags = "GOOGLE_GENAI_USE_VERTEXAI=true CLAUDE_CODE_USE_BEDROCK=1";
+  const text = `${env.GEMINI_API_KEY} ${env.ANTHROPIC_API_KEY} ${flags}`;
+  expect(loadModelRegistry(root, options).redact(text)).toBe(text);
+  if (layer === "workspace") mkdirSync(workspaceDir);
+  writeFileSync(file, JSON.stringify({ [kind]: records }));
+  expect(loadModelRegistry(root, options).redact(text)).toBe(`[redacted] [redacted] ${flags}`);
+});
+
 it("keeps a session only across switches within the same CLI protocol", async () => {
   const { env, calls } = fixture("codex-cli 0.180.0");
-  expect(CLI_PROTOCOLS).toEqual(["codex-cli"]);
   const adapter = getCliAdapter("codex-cli");
-  expect(listCliAdapters()).toEqual([adapter]);
   const settings = { workspaceRoot: root, home: root, env };
   await saveModelProvider(settings, "workspace", { id: "cli", displayName: "Local CLI", protocol: adapter.protocol, baseUrl: adapter.defaultBaseUrl,
     models: [{ id: "default", alias: "cli-one" }, { id: "gpt-5.3-codex", alias: "cli-two" }] });

@@ -202,11 +202,11 @@ describe("Phase 2 UI localization", () => {
       code: "TEAM_PROVIDER_REQUEST_FAILED", message: unsafe, details: { category: "cli_unavailable", message: unsafe },
     } });
     const zh = ui.connectionDiagnosticFeedback(error);
-    expect(zh).toMatch(/^无法启动 Codex CLI/u);
+    expect(zh).toBe("无法启动本地 CLI。请安装并将其加入 PATH，或将对应的 AGENT_TEAM_*_BIN 环境变量设为其可执行文件路径。");
     expect(zh).not.toContain(unsafe);
     ui.setLocale("en");
     expect(ui.connectionDiagnosticFeedback(error)).toBe(
-      "Could not start Codex CLI. Install it, add it to PATH, or set AGENT_TEAM_CODEX_BIN to its executable.",
+      "Could not start the local CLI. Install it, add it to PATH, or set its AGENT_TEAM_*_BIN environment variable to its executable.",
     );
     expect(error.message).not.toContain(unsafe);
     ui.setLocale("zh-CN");

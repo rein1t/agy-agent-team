@@ -10,12 +10,15 @@ import { assertCliArguments, resolveCliBinary, type CliArgumentPolicy, type CliB
 import { changedWorkspaceFile, CliTurnSession, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
+import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, opencodeCliModels } from "../protocol-metadata.js";
 import type { CliAdapterDescriptor } from "../registry.js";
+
+export { opencodeCliModels } from "../protocol-metadata.js";
 
 const PROTOCOL = "opencode-cli";
 const CLI_NAME = "OpenCode CLI";
-export const opencodeDisplayName = "OpenCode CLI (本地)";
-export const opencodeDefaultBaseUrl = "http://127.0.0.1/opencode-cli";
+export const opencodeDisplayName = CLI_DISPLAY_NAMES[PROTOCOL];
+export const opencodeDefaultBaseUrl = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 const INSTALL_HINT = "OpenCode CLI could not start. Install it or set AGENT_TEAM_OPENCODE_BIN to its executable.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_OPENCODE_BIN"] as const;
 const EXTRA_CHILD_ENV = ["OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", ...BINARY_ENV_VARS] as const;
@@ -31,10 +34,6 @@ const FILE_TOOLS = new Set(["edit", "edit_file", "write", "write_file", "file_wr
 const COMMAND_TOOLS = new Set(["bash", "command", "shell", "run_command"]);
 const VIOLATION: CliTurnEvent = { type: "violation", message: "OpenCode CLI read-only violation: only local read tools are allowed." };
 const INVALID_STREAM = "OpenCode CLI invalid event stream.";
-
-export function opencodeCliModels() {
-  return [{ id: "default", label: "Inherit OpenCode default", contextWindow: 200_000, maxTokens: 32_768 }];
-}
 
 export function resolveOpencodeBinary(env: NodeJS.ProcessEnv): string | undefined {
   return resolveCliBinary(env, binarySpec);
@@ -260,4 +259,4 @@ export const opencodeAdapter = {
   createStreamFn: createOpencodeCliStreamFn,
   assertModelId: assertOpencodeModelId,
   assertTarget: assertOpencodeTarget,
-} satisfies CliAdapterDescriptor<"opencode-cli">;
+} satisfies CliAdapterDescriptor;

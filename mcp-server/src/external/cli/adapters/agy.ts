@@ -13,12 +13,15 @@ import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPol
 import { changedWorkspaceFile, CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
+import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, agyCliModels } from "../protocol-metadata.js";
 import type { CliAdapterDescriptor } from "../registry.js";
+
+export { agyCliModels } from "../protocol-metadata.js";
 
 const PROTOCOL = "agy-cli";
 const CLI_NAME = "AGY CLI";
-export const AGY_CLI_DISPLAY_NAME = "AGY CLI (本地订阅)";
-export const AGY_CLI_DEFAULT_BASE_URL = "http://127.0.0.1/agy-cli";
+export const AGY_CLI_DISPLAY_NAME = CLI_DISPLAY_NAMES[PROTOCOL];
+export const AGY_CLI_DEFAULT_BASE_URL = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 const INSTALL_HINT = "AGY CLI could not start. Install it or set AGENT_TEAM_AGY_BIN to its native executable.";
 const NATIVE_ONLY = "AGY CLI requires a native executable; command shims cannot receive prompts.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_AGY_BIN"] as const;
@@ -59,13 +62,6 @@ function assertAgyModelId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u.test(value)) {
     throw new TeamError("TEAM_INVALID_ARGUMENT", `Invalid ${PROTOCOL} modelId: use 1–128 letters, digits, or . _ : / @ -, starting with a letter or digit.`, { field: "modelId" });
   }
-}
-
-export function agyCliModels() {
-  return ["default", "gemini-3-pro", "gemini-3-flash", "claude-sonnet-4-6", "claude-opus-4-6"].map(id => ({
-    id, contextWindow: id.startsWith("gemini-") ? 1_000_000 : 200_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit AGY CLI default" } : {}),
-  }));
 }
 
 const argumentPolicy: CliArgumentPolicy = {
@@ -262,4 +258,4 @@ export const agyAdapter = {
   credentialMode: "loopback_no_key", supportsEffort: true, supportsModelOverride: true, supportsDynamicDiscovery: false,
   requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled", fallbackModels: agyCliModels,
   probe: probeAgyBinary, createStreamFn: createAgyCliStreamFn, assertModelId: assertAgyModelId, assertTarget: assertAgyTarget,
-} satisfies CliAdapterDescriptor<"agy-cli">;
+} satisfies CliAdapterDescriptor;

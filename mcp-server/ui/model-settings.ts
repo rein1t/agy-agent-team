@@ -68,6 +68,11 @@ export interface ModelSettingsPanel {
 
 const PROTOCOL_LABELS: Record<Protocol, SettingsCopy> = {
   "codex-cli": () => t("backend.providerPreset.displayName.codex-cli"),
+  "agy-cli": () => t("backend.providerPreset.displayName.agy-cli"),
+  "gemini-cli": () => t("backend.providerPreset.displayName.gemini-cli"),
+  "claude-cli": () => t("backend.providerPreset.displayName.claude-cli"),
+  "opencode-cli": () => t("backend.providerPreset.displayName.opencode-cli"),
+  "dsh-cli": () => t("backend.providerPreset.displayName.dsh-cli"),
   "openai-completions": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",
@@ -1430,7 +1435,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     }
     const local = loopback(url.hostname);
     if (isCliProtocol(protocol) && !local) {
-      throw new FormIssue(() => t("modelSettings.requestEditor.codexLoopback"), target.baseUrl);
+      throw new FormIssue(() => t("modelSettings.requestEditor.cliLoopback"), target.baseUrl);
     }
     if (url.username || url.password || baseUrl.includes("?") || baseUrl.includes("#") || /^https?:\/\/[^/?#]*@/iu.test(baseUrl) || (!local && url.protocol !== "https:")) {
       throw new FormIssue(() => t("modelSettings.requestEditor.copy6"), target.baseUrl);

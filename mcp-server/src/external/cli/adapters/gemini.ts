@@ -10,12 +10,15 @@ import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPol
 import { changedWorkspaceFile, CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
+import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, geminiCliModels } from "../protocol-metadata.js";
 import type { CliAdapterDescriptor } from "../registry.js";
+
+export { geminiCliModels } from "../protocol-metadata.js";
 
 const PROTOCOL = "gemini-cli";
 const CLI_NAME = "Gemini CLI";
-export const GEMINI_CLI_DISPLAY_NAME = "Gemini CLI (本地)";
-export const GEMINI_CLI_DEFAULT_BASE_URL = "http://127.0.0.1/gemini-cli";
+export const GEMINI_CLI_DISPLAY_NAME = CLI_DISPLAY_NAMES[PROTOCOL];
+export const GEMINI_CLI_DEFAULT_BASE_URL = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 export const GEMINI_STDIN_PROMPT = "Follow the instructions provided on stdin above.";
 const INSTALL_HINT = "Gemini CLI could not start. Install it or set AGENT_TEAM_GEMINI_BIN to its executable.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_GEMINI_BIN"] as const;
@@ -50,13 +53,6 @@ function assertGeminiModelId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u.test(value)) {
     throw new TeamError("TEAM_INVALID_ARGUMENT", `Invalid ${PROTOCOL} modelId: use 1–128 letters, digits, or . _ : / @ -, starting with a letter or digit.`, { field: "modelId" });
   }
-}
-
-export function geminiCliModels() {
-  return ["default", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"].map(id => ({
-    id, contextWindow: 1_000_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit Gemini CLI default" } : {}),
-  }));
 }
 
 const argumentPolicy: CliArgumentPolicy = {
@@ -232,4 +228,4 @@ export const geminiAdapter = {
   credentialMode: "loopback_no_key", supportsEffort: false, supportsModelOverride: true, supportsDynamicDiscovery: false,
   requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled", fallbackModels: geminiCliModels,
   probe: probeGeminiBinary, createStreamFn: createGeminiCliStreamFn, assertModelId: assertGeminiModelId, assertTarget: assertGeminiTarget,
-} satisfies CliAdapterDescriptor<"gemini-cli">;
+} satisfies CliAdapterDescriptor;

@@ -11,12 +11,15 @@ import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPol
 import { CliTurnSession, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
+import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, dshCliModels } from "../protocol-metadata.js";
 import type { CliAdapterDescriptor } from "../registry.js";
+
+export { dshCliModels } from "../protocol-metadata.js";
 
 const PROTOCOL = "dsh-cli";
 const CLI_NAME = "dsh headless CLI";
-export const dshDisplayName = "DeepSeek Harness CLI (本地)";
-export const dshDefaultBaseUrl = "http://127.0.0.1/dsh-cli";
+export const dshDisplayName = CLI_DISPLAY_NAMES[PROTOCOL];
+export const dshDefaultBaseUrl = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 const INSTALL_HINT = "dsh headless CLI could not start. Install DeepSeek Harness or set AGENT_TEAM_DSH_BIN to its executable.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_DSH_BIN"] as const;
 const EXTRA_CHILD_ENV = ["DSH_HOME", ...BINARY_ENV_VARS] as const;
@@ -44,10 +47,6 @@ const TOOL_EVENTS = new Set(["tool_call", "tool_use", "tool_start", "tool_result
 const FAILED_STATUSES = new Set(["error", "failed", "failure", "cancelled", "canceled", "aborted"]);
 const VIOLATION: CliTurnEvent = { type: "violation", message: "dsh headless CLI read-only violation: only local read tools are allowed." };
 const INVALID_STREAM = "dsh headless CLI invalid event stream.";
-
-export function dshCliModels() {
-  return [{ id: "default", label: "Inherit DSH_HOME config", contextWindow: 128_000, maxTokens: 32_768 }];
-}
 
 export function resolveDshBinary(env: NodeJS.ProcessEnv): string | undefined {
   const file = resolveCliBinary(env, binarySpec);
@@ -271,4 +270,4 @@ export const dshAdapter = {
   createStreamFn: createDshCliStreamFn,
   assertModelId: assertDshModelId,
   assertTarget: assertDshTarget,
-} satisfies CliAdapterDescriptor<"dsh-cli">;
+} satisfies CliAdapterDescriptor;

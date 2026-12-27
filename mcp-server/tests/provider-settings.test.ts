@@ -287,8 +287,8 @@ describe("provider preset settings", () => {
     const settings = listModelProviders(fixture(), "global");
     expect(settings.providers).toEqual([]);
     expect(settings.legacyCount).toBe(0);
-    expect(settings.presets).toHaveLength(33);
-    expect(new Set(settings.presets.map((preset) => preset.id)).size).toBe(33);
+    expect(settings.presets).toHaveLength(38);
+    expect(new Set(settings.presets.map((preset) => preset.id)).size).toBe(38);
     expect(settings.presets.find((preset) => preset.id === "deepseek")).toMatchObject({
       baseUrl: "https://api.deepseek.com/v1", apiKeyEnv: "DEEPSEEK_API_KEY",
       models: expect.arrayContaining([expect.objectContaining({ id: expect.any(String), contextWindow: expect.any(Number) })]),
@@ -625,7 +625,7 @@ describe("model provider discovery", () => {
     writeFileSync(env.AGENT_TEAM_CODEX_BIN, `process.stderr.write(${JSON.stringify(FAKE_LITERAL)}); process.exitCode = 3;`);
     await expect(testConnection(context, "workspace", codex, undefined, request)).rejects.toMatchObject({
       code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" },
-      message: expect.stringMatching(/^Codex CLI could not start\. Install it or set AGENT_TEAM_CODEX_BIN to its executable\.$/u),
+      message: "Local CLI could not start. Install it or set its AGENT_TEAM_*_BIN environment variable to its executable.",
     });
     writeFileSync(env.AGENT_TEAM_CODEX_BIN, "setTimeout(() => {}, 30_000);");
     await expect(testConnection(context, "workspace", codex, undefined, request)).rejects.toMatchObject({
