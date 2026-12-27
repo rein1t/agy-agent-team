@@ -59,7 +59,7 @@ async function run(member: CliMember, options?: { signal?: AbortSignal; reasonin
 
 describe("dsh headless CLI configuration", () => {
   it("advertises an inherited local default and no model or effort override", () => {
-    expect(dshAdapter).toMatchObject({ protocol: "dsh-cli", displayName: "DeepSeek Harness CLI (本地)",
+    expect(dshAdapter).toMatchObject({ protocol: "dsh-cli", displayName: "DeepSeek Harness Headless (本地)",
       credentialMode: "loopback_no_key", supportsEffort: false, supportsModelOverride: false, supportsDynamicDiscovery: false,
       requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled" });
     expect(dshAdapter.fallbackModels()).toEqual([{ id: "default", label: "Inherit DSH_HOME config", contextWindow: 128_000, maxTokens: 32_768 }]);

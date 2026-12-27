@@ -19,7 +19,7 @@ export const CLI_DISPLAY_NAMES: Readonly<Record<CliProtocol, string>> = {
   "gemini-cli": "Gemini CLI (本地)",
   "claude-cli": "Claude Code CLI (本地)",
   "opencode-cli": "OpenCode CLI (本地)",
-  "dsh-cli": "DeepSeek Harness CLI (本地)",
+  "dsh-cli": "DeepSeek Harness Headless (本地)",
 };
 
 export const cliPresetDefinitions = /* @__PURE__ */ CLI_PROTOCOLS.map(protocol => ({
