@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream, normalizeContext, type Message } from "@earendil-works/pi-ai";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { discoverCodexModels } from "../src/external/cli/adapters/codex.js";
 import { buildCodexChildEnv, buildCodexCliArgs, createCodexStreamFn, probeCodexBinary, resolveCodexBinary } from "../src/external/codex-cli-adapter.js";
 import { loadModelRegistry } from "../src/external/config.js";
 import { createExternalModel } from "../src/external/model-factory.js";
@@ -850,6 +851,23 @@ describe("codex-cli", () => {
       return;
     }
     expect((await discoverModelProvider(context(), "workspace", draft)).models.map(({ id }) => id)).toEqual(["default"]);
+  });
+
+  it.runIf(process.platform === "win32")("accepts a junction for CODEX_HOME but rejects a junction at models_cache.json", async () => {
+    const targetDir = join(root, "cache-target");
+    mkdirSync(targetDir);
+    writeFileSync(join(targetDir, "models_cache.json"), JSON.stringify({ models: [{ slug: "junction-model", visibility: "list" }] }));
+
+    const junctionHome = join(root, "junction-home");
+    symlinkSync(targetDir, junctionHome, "junction");
+    const redirected = await discoverCodexModels({ ...env, CODEX_HOME: junctionHome });
+    expect(redirected.map(({ id }) => id)).toEqual(["default", "junction-model"]);
+
+    const regularHome = join(root, "regular-home");
+    mkdirSync(regularHome);
+    symlinkSync(targetDir, join(regularHome, "models_cache.json"), "junction");
+    const rejected = await discoverCodexModels({ ...env, CODEX_HOME: regularHome });
+    expect(rejected.map(({ id }) => id)).toEqual(["default"]);
   });
 
   it("resolves explicit binaries, falls back on stale COMMANDCODEX_CODEX_BIN, and respects an ancestor Git checkout", () => {
