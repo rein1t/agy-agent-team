@@ -6,7 +6,7 @@ description: >-
   dependencies, scoped edits and evidence-based handoffs.
 ---
 
-# Agent Team Protocol (v1.3.0)
+# Agent Team Protocol (v1.4.0)
 
 ## Identity and tools
 

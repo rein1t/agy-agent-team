@@ -4,6 +4,23 @@
 
 本文件记录 Agent Team 的重要变化，风格参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 1.4.0
+
+以下为 1.4.0 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。
+
+### 新增
+
+- **本地 CLI 供应商**：为外部成员新增六个适配器：`codex-cli`、`agy-cli`、`gemini-cli`、`claude-cli`、`opencode-cli` 和 `dsh-cli`。它们共用 `mcp-server/src/external/cli/` 下的可执行文件查找、进程管理、JSONL 流处理、提示词构建、协议元数据和适配器注册表。看板实时显示收到的会话事件，外部成员可在同一 MCP 进程内跨轮次续接 CLI 会话。只读与复核轮次采用各适配器的限制，检测到违规事件或事件流不完整时判定失败；这些检查不能替代宿主隔离，也不执行 Agent Team 的写入范围限制。各适配器声明支持的模型和推理档位选项：Gemini 和 DeepSeek Harness 忽略档位覆盖，DeepSeek Harness 仅接受 `default`，由 CLI 自身配置决定模型。Windows 进程处理支持含空格的路径，并从宿主的 System32 目录查找 `cmd.exe` 和 `taskkill.exe`，不依赖 `PATH` 或 `COMSPEC`。
+- **本地 CLI 配置与用量**：`models.json` 中的 CLI 供应商仅接受回环 URL，不接受 `apiKey` 或 `apiKeyEnv`；该 URL 用于标识本地适配器，不是 HTTP 请求目标。子进程仅接收白名单中的宿主环境变量，各供应商可有额外的白名单项。Claude Code 适配器转发中继配置，对所转发的 API Key 和认证令牌值脱敏，并将缓存写入 token 数计入 `cacheWrite`。
+- **市场发布清单**：新增 `agy-market.json`，声明 `schemaVersion: 1`、Windows、macOS 和 Linux 平台，以及分类和标签，指定 `agent-team.tar.gz` 为预构建发布附件。`scripts/package_release.py` 将该清单纳入两个归档的文件白名单。归档测试检查包内清单，并验证清单缺失时不会生成任何产物。
+
+### 改进
+
+- **项目许可证**：由 `MITNC-1.0` 恢复为标准 MIT 许可证，同步更新 `LICENSE`、`package.json`、`package-lock.json`、双语 README 和 `THIRD_PARTY_NOTICES.md`。
+- **通用 CLI 接入与 Codex 兼容性**：运行时、设置页和文档中的通用流程改为按协议处理，不再仅针对 Codex。运行时以 `cliSessionId` 取代 `codexThreadId`，切换到非 CLI 协议或在不同 CLI 协议间切换时清除会话 ID。浏览器使用 `protocol-metadata.ts`，不引入进程适配器或 `node:*` 模块。探测到 Codex CLI `0.180.0` 或更高版本后，使用 `--effort`、只读轮次的 `--web-search disabled` 和新会话的 `--sandbox`。旧版或无法识别的版本回退到 `-c`；续接会话也用 `-c` 设置沙箱模式。
+- **设置与文档**：模型设置提供 10 种协议选项，包含六种本地 CLI 预设，并统一显示各 CLI 供应商的 `cli_unavailable` 诊断。验证通过的英文和简体中文文案共有 1,564 个本地化键。更新双语 README 和 `skills/agent-team/references/hooks-and-cli.md`，同时让 `SKILL.md` 保持在 10,000 字节以内。
+- **发布元数据**：将版本声明统一为 `1.4.0`。
+
 ## 1.3.0
 
 以下为 1.3.0 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。
