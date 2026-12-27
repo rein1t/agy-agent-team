@@ -32,12 +32,12 @@ jobs:
       # Tag events load workflow YAML from the tagged revision. Restrict tag writers
       # and protect main and release tags before relying on this workflow.
       - name: Check out trusted main, not event code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/heads/main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Preflight event, exact tag, main and approval
@@ -55,7 +55,7 @@ jobs:
         env:
           TAG: ${{ steps.preflight.outputs.tag }}
         run: python -B scripts/package_release.py --check-version --tag "$TAG"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.19.0"
       - run: npm ci
@@ -74,7 +74,7 @@ jobs:
           TAG: ${{ steps.preflight.outputs.tag }}
         run: python -B scripts/verify_release.py --assets "$RUNNER_TEMP/release" --tag "$TAG" --github-output "$GITHUB_OUTPUT"
       - name: Retain verified files for this run and attempt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -99,7 +99,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Download only this run and attempt
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release

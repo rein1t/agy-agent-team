@@ -150,7 +150,7 @@ it("advertises the board App version in the real MCP Apps initialize handshake",
   try {
     await app.connect(appWire);
     // ui/initialize sends appInfo to the host; the response carries separate hostInfo.
-    expect(host.getAppVersion()).toMatchObject({ name: "agent-team-task-board", version: "1.2.0" });
+    expect(host.getAppVersion()).toMatchObject({ name: "agent-team-task-board", version: "1.3.0" });
     expect(app.getHostVersion()).toEqual(hostInfo);
   } finally {
     await host.close();

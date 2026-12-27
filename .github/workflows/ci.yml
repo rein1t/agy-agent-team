@@ -25,12 +25,12 @@ jobs:
           - ubuntu-latest
     steps:
       - name: 检出代码（不保留凭据）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: 配置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22.19.0'
 
@@ -39,7 +39,7 @@ jobs:
         run: node scripts/ci-temp.mjs
 
       - name: 配置 Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -68,7 +68,7 @@ jobs:
         run: python -B scripts/verify_release.py --assets artifacts/release
 
       - name: 留档当前平台已核验的四件资产
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-release-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/release/

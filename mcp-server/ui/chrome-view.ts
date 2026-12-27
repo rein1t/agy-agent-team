@@ -5,7 +5,11 @@ import { togglePopover } from "./interaction-motion.js";
 import { animateSection } from "./shared-transition.js";
 import { collectAttentionItems, collectDismissSignatures, type AttentionItem } from "./attention.js";
 import { payloadOf, type BoardSummary } from "./snapshot-reader.js";
-import { actionButton, cacheMetrics, clamp, compactTokens, effectiveCostUsd, el, formatUsd, PLAN_STATUS_LABEL, setText } from "./view-utils.js";
+import { STATE_LABEL } from "./avatar-view.js";
+import { actionButton, cacheMetrics, clamp, compactTokens, copyText, effectiveCostUsd, el, formatUsd, PLAN_STATUS_LABEL, setText } from "./view-utils.js";
+
+type SummaryFormat = "handover" | "pr";
+const MEMBER_PREVIEW_COUNT = 6;
 
 export function createChromeView(ctx: ViewContext, actions: {
   openDrawer(mode: "plan"): void;
@@ -22,6 +26,114 @@ export function createChromeView(ctx: ViewContext, actions: {
   const { state, elements, app, sendHostMessage, callServerTool, showToast } = ctx;
   const { openDrawer, closeDrawer, focusMember, focusTask, connectionLocked, requestBoardSelection, requestWorkspaceSelection, refreshBoardsForAutoFollow, recoverBoard, runPoll } = actions;
 
+  // Some hosts/tests mount just the original chrome, without the export controls.
+  const summaryTrigger = document.getElementById?.("summary-trigger") as HTMLButtonElement | null | undefined;
+  const summaryMenu = document.getElementById?.("summary-menu");
+  let summaryBinding: string | null = null;
+  let summaryGeneration = 0;
+  let summaryPending = false;
+
+  function summaryTarget(): string | null {
+    return state.token && state.snapshot && state.boardId && !state.destroyed
+      ? JSON.stringify([state.token, state.boardId, state.workspaceRoot, state.sessionGeneration]) : null;
+  }
+
+  function summaryButton(key: "summary.copyHandover" | "summary.copyPr" | "summary.selectAll" | "summary.close", action: () => void, className: string): HTMLButtonElement {
+    const button = actionButton(t(key), action, className);
+    button.dataset.i18n = key;
+    return button;
+  }
+
+  function setSummaryMenu(open: boolean, restoreFocus = false): void {
+    if (!summaryTrigger || !summaryMenu) return;
+    if (!open) {
+      if (summaryMenu.hidden) return;
+      summaryBinding = null;
+      summaryGeneration++;
+      summaryPending = false;
+      summaryMenu.hidden = true;
+      summaryMenu.removeAttribute("aria-busy");
+      summaryMenu.replaceChildren();
+      summaryTrigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus && !summaryTrigger.hidden) summaryTrigger.focus({ preventScroll: true });
+      return;
+    }
+    const binding = summaryTarget();
+    if (!binding) return;
+    setBoardMenu(false);
+    setWorkspaceMenu(false);
+    setStatsPopoverOpen(false);
+    summaryBinding = binding;
+    const handover = summaryButton("summary.copyHandover", () => void copySummary("handover"), "summary-action");
+    const pr = summaryButton("summary.copyPr", () => void copySummary("pr"), "summary-action");
+    summaryMenu.replaceChildren(handover, pr);
+    summaryMenu.hidden = false;
+    summaryTrigger.setAttribute("aria-expanded", "true");
+    handover.focus({ preventScroll: true });
+  }
+
+  function updateSummaryTrigger(): void {
+    if (!summaryTrigger) return;
+    const binding = summaryTarget();
+    const hidden = !binding || !summaryMenu;
+    if (summaryTrigger.hidden !== hidden) summaryTrigger.hidden = hidden;
+    if (!binding || binding !== summaryBinding) setSummaryMenu(false);
+  }
+
+  async function copySummary(format: SummaryFormat): Promise<void> {
+    const viewToken = state.token;
+    const binding = summaryBinding;
+    const generation = summaryGeneration;
+    const isCurrent = () => generation === summaryGeneration && binding === summaryTarget();
+    if (!summaryMenu || !viewToken || !binding || summaryPending || !isCurrent()) return;
+    summaryPending = true;
+    summaryMenu.setAttribute("aria-busy", "true");
+    try {
+      const result = await callServerTool("team_ui_board_summary", {
+        view_token: viewToken, format, locale: getLocale() === "en" ? "en" : "zh-CN",
+      });
+      if (!isCurrent()) return;
+      const payload = payloadOf(result);
+      if (result.isError || typeof payload?.markdown !== "string" || !payload.markdown.trim()) {
+        showToast(t("summary.failed"), "error");
+        return;
+      }
+      const copied = await copyText(payload.markdown).catch(() => false);
+      if (!isCurrent()) return;
+      if (copied) {
+        setSummaryMenu(false, true);
+        showToast(t(payload.truncated === true ? "summary.copiedTruncated" : "summary.copied"), "ok");
+      } else {
+        const hint = el("p", "summary-manual-hint");
+        hint.id = "summary-manual-hint";
+        hint.dataset.i18n = "summary.manualHint";
+        hint.textContent = t("summary.manualHint");
+        const area = el("textarea", "summary-markdown");
+        area.readOnly = true;
+        area.value = payload.markdown;
+        area.dataset.i18nAria = "summary.markdown";
+        area.setAttribute("aria-label", t("summary.markdown"));
+        area.setAttribute("aria-describedby", hint.id);
+        const selectAll = () => { area.focus({ preventScroll: true }); area.select(); };
+        const buttons = el("div", "summary-manual-actions");
+        buttons.append(
+          summaryButton("summary.selectAll", selectAll, "btn"),
+          summaryButton("summary.close", () => setSummaryMenu(false, true), "btn"),
+        );
+        summaryMenu.replaceChildren(hint, area, buttons);
+        selectAll();
+        showToast(t("summary.manualHint"), "info");
+      }
+    } catch {
+      if (isCurrent()) showToast(t("summary.failed"), "error");
+    } finally {
+      if (isCurrent()) {
+        summaryPending = false;
+        summaryMenu.removeAttribute("aria-busy");
+      }
+    }
+  }
+
   function formatDurationShort(durationMs: number): string {
     if (durationMs <= 0) return "";
     const secs = Math.max(1, Math.round(durationMs / 1000));
@@ -34,16 +146,20 @@ export function createChromeView(ctx: ViewContext, actions: {
     if (state.statsPopoverOpen === open) return;
     state.statsPopoverOpen = open;
     elements.statsTrigger.setAttribute("aria-expanded", String(open));
-    if (open) { setBoardMenu(false); setWorkspaceMenu(false); }
-    if (open) renderStatsPopover();
+    if (open) {
+      setBoardMenu(false);
+      setWorkspaceMenu(false);
+      setSummaryMenu(false);
+      renderStatsPopover();
+    }
     togglePopover(elements.statsPopover, elements.statsTrigger, open);
   }
 
   let expandedModelsFor: string | null = null;
+  const expandedMembersFor = new Set<string>();
   let statsSignature = "";
   function renderStatsPopover(): void {
     const { snapshot, statusKind } = state;
-    elements.statsTrigger.setAttribute("aria-expanded", String(state.statsPopoverOpen));
     if (!state.statsPopoverOpen) return;
     const totalTokens = snapshot?.totals?.total_tokens ?? 0;
     const totalCost = effectiveCostUsd(totalTokens, snapshot?.totals?.cost_usd);
@@ -52,12 +168,21 @@ export function createChromeView(ctx: ViewContext, actions: {
     const byModel = snapshot?.totals?.by_model ?? [];
     const syncText = syncStatus(statusKind);
     const identity = JSON.stringify([state.token, state.boardId]);
+    const memberIdentity = state.workspaceRoot ? JSON.stringify([state.workspaceRoot, state.boardId]) : identity;
     const expanded = expandedModelsFor === identity;
-    const input = snapshot?.nodes.reduce((sum, node) => sum + (node.usage?.input_tokens ?? 0), 0) ?? 0;
-    const signature = JSON.stringify([getLocale(), identity, expanded, syncText, snapshot?.totals, input]);
+    const expandedMembers = expandedMembersFor.has(memberIdentity);
+    const nodes = snapshot?.nodes ?? [];
+    const input = nodes.reduce((sum, node) => sum + (node.usage?.input_tokens ?? 0), 0);
+    const memberSignature = nodes.map(({ id, label, kind, state, model_alias, model_name, usage, cost_usd, cost_partial }) => [
+      id, label, kind, state, model_alias, model_name, cost_usd, cost_partial,
+      usage?.input_tokens, usage?.output_tokens, usage?.cache_read_tokens, usage?.cache_write_tokens,
+    ]);
+    const signature = JSON.stringify([getLocale(), identity, memberIdentity, expanded, expandedMembers, syncText, snapshot?.totals, memberSignature]);
     if (signature === statsSignature) return;
-    const focused = document.activeElement;
-    const restore = focused instanceof HTMLElement && focused.classList.contains("stats-model-toggle");
+    const active = document.activeElement;
+    const focused = active instanceof HTMLElement && elements.statsPopover.contains(active) ? active : null;
+    const focusClasses = focused?.className.split(/\s+/u) ?? [];
+    const focusedMemberId = focusClasses.includes("stats-member-row") ? focused?.dataset.memberId : undefined;
     const scroll = elements.statsPopover.scrollTop;
 
     const frag = document.createDocumentFragment();
@@ -134,10 +259,95 @@ export function createChromeView(ctx: ViewContext, actions: {
       }
       frag.append(toggle, models);
     }
+    let memberToggle: HTMLButtonElement | undefined;
+    const memberRows = new Map<string, HTMLButtonElement>();
+    if (nodes.length > 0) {
+      const ranked = nodes.map(node => {
+        const tokens = (node.usage?.input_tokens ?? 0) + (node.usage?.output_tokens ?? 0);
+        const reportedCost = effectiveCostUsd(tokens, node.cost_usd);
+        // A numeric zero without any usage is not evidence of a priced request.
+        const cost = tokens === 0 && reportedCost === 0 ? null : reportedCost;
+        return { node, tokens, cost };
+      }).sort((a, b) =>
+        Number(b.cost !== null) - Number(a.cost !== null)
+        || (b.cost ?? 0) - (a.cost ?? 0)
+        || b.tokens - a.tokens
+        || (a.node.id < b.node.id ? -1 : a.node.id > b.node.id ? 1 : 0));
+      const section = el("section", "stats-members");
+      const heading = el("h3", "stats-members-title");
+      heading.id = "stats-members-title";
+      heading.textContent = t("chrome.stats.memberTitle");
+      section.setAttribute("aria-labelledby", heading.id);
+      section.append(heading);
+      if (ranked.length > MEMBER_PREVIEW_COUNT) {
+        memberToggle = actionButton(expandedMembers
+          ? t("chrome.stats.memberCollapse", { count: MEMBER_PREVIEW_COUNT })
+          : t("chrome.stats.memberExpand", { count: ranked.length }), () => {
+          if (expandedMembers) expandedMembersFor.delete(memberIdentity);
+          else expandedMembersFor.add(memberIdentity);
+          renderStatsPopover();
+        }, "stats-member-toggle");
+        memberToggle.setAttribute("aria-expanded", String(expandedMembers));
+        memberToggle.setAttribute("aria-controls", "stats-member-list");
+        section.append(memberToggle);
+      }
+      const list = el("div", "stats-member-list");
+      list.id = "stats-member-list";
+      for (const { node, tokens, cost } of expandedMembers ? ranked : ranked.slice(0, MEMBER_PREVIEW_COUNT)) {
+        const row = actionButton("", () => {
+          setStatsPopoverOpen(false);
+          focusMember(node.id);
+        }, "stats-member-row");
+        row.dataset.memberId = node.id;
+        memberRows.set(node.id, row);
+        const label = el("span", "stats-member-label");
+        label.textContent = node.label;
+        const status = el("span", "member-status stats-member-status");
+        status.dataset.state = node.state;
+        const dot = el("span", "member-status-dot");
+        dot.setAttribute("aria-hidden", "true");
+        const statusLabel = el("span");
+        statusLabel.textContent = STATE_LABEL[node.state];
+        status.append(dot, statusLabel);
+        row.append(label, status);
+        const model = node.model_alias || node.model_name;
+        if (model) {
+          const modelLabel = el("span", "stats-member-model");
+          modelLabel.textContent = model;
+          row.append(modelLabel);
+        }
+        const metrics = el("span", "stats-member-metrics");
+        const usageLabel = el("span", "stats-member-usage");
+        usageLabel.textContent = t("chrome.stats.memberTokens", { tokens: compactTokens(tokens) });
+        const costLabel = el("span", "stats-member-cost");
+        if (cost !== null) {
+          costLabel.textContent = (node.cost_partial ? t("chrome.stats.partialCost") + " " : "") + formatUsd(cost);
+        } else if (tokens === 0) {
+          costLabel.className += " stats-member-unbilled";
+          costLabel.textContent = t(node.kind === "external" ? "chrome.stats.memberUnbilled" : "chrome.stats.memberHostUnbilled");
+        } else {
+          costLabel.textContent = t("chrome.stats.unknownCost");
+        }
+        metrics.append(usageLabel, costLabel);
+        const cache = cacheMetrics(node.usage?.cache_read_tokens, node.usage?.input_tokens ?? 0);
+        if (cache) {
+          const cacheLabel = el("span", "stats-member-cache");
+          cacheLabel.textContent = t("chrome.stats.memberCacheHit", { rate: cache.hitRate });
+          metrics.append(cacheLabel);
+        }
+        row.append(metrics);
+        list.append(row);
+      }
+      section.append(list);
+      frag.append(section);
+    }
     elements.statsPopover.replaceChildren(frag);
     statsSignature = signature;
     elements.statsPopover.scrollTop = scroll;
-    if (restore) (toggle ?? elements.statsTrigger).focus({ preventScroll: true });
+    const restore = focusClasses.includes("stats-model-toggle") ? toggle ?? elements.statsTrigger
+      : focusClasses.includes("stats-member-toggle") ? memberToggle ?? elements.statsTrigger
+      : focusedMemberId !== undefined ? memberRows.get(focusedMemberId) ?? memberToggle ?? elements.statsTrigger : null;
+    restore?.focus({ preventScroll: true });
   }
 
   function handleAttentionAction(item: AttentionItem): void {
@@ -250,6 +460,7 @@ export function createChromeView(ctx: ViewContext, actions: {
 
   function updateHeader(): void {
     const { snapshot, statusKind, boardId } = state;
+    updateSummaryTrigger();
     const plan = snapshot?.plan;
     elements.planPill.hidden = !plan || plan.status === "draft";
     elements.planPill.disabled = plan?.status !== "draft";
@@ -347,6 +558,7 @@ export function createChromeView(ctx: ViewContext, actions: {
     elements.boardSwitcher.dataset.open = String(open);
     elements.boardTrigger.setAttribute("aria-expanded", String(open));
     if (!open) { togglePopover(elements.boardMenu, elements.boardTrigger, false); return; }
+    setSummaryMenu(false);
     setWorkspaceMenu(false);
     setStatsPopoverOpen(false);
     renderBoardMenu();
@@ -523,6 +735,7 @@ export function createChromeView(ctx: ViewContext, actions: {
     elements.workspaceSwitcher.dataset.open = String(open);
     elements.workspaceTrigger.setAttribute("aria-expanded", String(open));
     if (!open) { togglePopover(elements.workspaceMenu, elements.workspaceTrigger, false); return; }
+    setSummaryMenu(false);
     setBoardMenu(false);
     setStatsPopoverOpen(false);
     const list = document.createDocumentFragment();
@@ -577,6 +790,24 @@ export function createChromeView(ctx: ViewContext, actions: {
     const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
     if (delta) { event.preventDefault(); options[(index + delta + options.length) % options.length]?.focus(); }
   });
+
+  if (summaryTrigger && summaryMenu) {
+    updateSummaryTrigger();
+    summaryTrigger.addEventListener("click", () => {
+      if (!state.destroyed) setSummaryMenu(summaryMenu.hidden);
+    });
+    const dismissOutside = (event: Event) => {
+      if (state.destroyed || summaryMenu.hidden || !(event.target instanceof Node)) return;
+      if (!summaryTrigger.contains(event.target) && !summaryMenu.contains(event.target)) setSummaryMenu(false);
+    };
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("click", dismissOutside);
+    document.addEventListener("keydown", (event) => {
+      if (state.destroyed || summaryMenu.hidden || event.defaultPrevented || event.key !== "Escape") return;
+      event.preventDefault();
+      setSummaryMenu(false, true);
+    });
+  }
 
   elements.statsTrigger.addEventListener("click", () => setStatsPopoverOpen(!state.statsPopoverOpen));
 

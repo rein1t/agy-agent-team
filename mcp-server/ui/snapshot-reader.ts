@@ -13,7 +13,7 @@ import {
   type UiSnapshot,
   type UiTask,
 } from "../src/ui/contract.js";
-import { memberContinuationEvidenceOf } from "../src/external/member-capabilities.js";
+import { memberContinuationEvidenceOf, promptUsageBudgetOf, reasoningEffortOf } from "../src/external/member-capabilities.js";
 import { readAvatarAccent } from "./avatar-view.js";
 import { registerSnapshotCompleteness, type NodeCompleteness } from "./attention.js";
 import { planDecisionSourceOf, resolveBackendText, reviewHistorySourceOf } from "./review-sections.js";
@@ -300,6 +300,7 @@ function readNode(value: unknown): { node: UiNode; completeness: NodeCompletenes
     ? node.budget_exhausted.filter((d): d is "turns" | "tokens" | "cost" => d === "turns" || d === "tokens" || d === "cost").slice(0, 3)
     : undefined;
   const costReason = node.budget_cost_reason;
+  const effort = node.kind === "external" ? reasoningEffortOf(node.reasoning_effort) : undefined;
   const taskIds = readStringListWithEvidence(node.task_ids, MAX_TASKS);
   const parsed: UiNode = {
     id,
@@ -332,7 +333,15 @@ function readNode(value: unknown): { node: UiNode; completeness: NodeCompletenes
       ? { turns_used: node.turns_used } : {}),
     ...(typeof node.max_turns === "number" && Number.isSafeInteger(node.max_turns) && node.max_turns > 0
       ? { max_turns: node.max_turns } : {}),
-    ...(node.kind === "external" ? memberContinuationEvidenceOf(node) : {}),
+    ...(node.kind === "external" ? {
+      ...memberContinuationEvidenceOf(node),
+      ...promptUsageBudgetOf({
+        prompt_tokens_used: node.prompt_tokens_used, prompt_tokens_limit: node.prompt_tokens_limit,
+        prompt_cost_used: node.prompt_cost_used, prompt_cost_limit: node.prompt_cost_limit,
+      }),
+      ...(node.can_continue_budget === true && node.runtime_live !== false ? { can_continue_budget: true } : {}),
+      ...(effort === undefined ? {} : { reasoning_effort: effort }),
+    } : {}),
     ...(node.kind === "external" && typeof node.runtime_live === "boolean" ? { runtime_live: node.runtime_live } : {}),
     ...(node.kind === "external" && node.runtime_live !== false && exhausted?.includes("cost")
       && (costReason === "unmeasurable" || costReason === "exhausted") ? { budget_cost_reason: costReason } : {}),

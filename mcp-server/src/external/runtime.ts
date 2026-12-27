@@ -41,7 +41,7 @@ import { loadModelRegistry, type ModelRegistry, type ModelSummary, type Redactor
 import type {
   ContinueMemberOptions, ExternalRuntimeOptions, KillResult, MessageMemberArgs, MessageResult,
   RecoverInterruptedResult, RecoverReviewResult, ResumeInterruptedMemberArgs, ResumeMemberResult,
-  RetryTaskWithModelArgs, RetryTaskWithModelResult, SpawnMemberArgs, SpawnResult, SwitchModelResult,
+  RetryTaskWithModelArgs, RetryTaskWithModelResult, SpawnMemberArgs, SpawnResult, SwitchModelOptions, SwitchModelResult,
   WaitMembersArgs, WaitMembersResult, WakeDispatchFailure,
 } from "./runtime-contracts.js";
 import { RuntimeDelivery } from "./runtime-delivery.js";
@@ -66,7 +66,7 @@ export type { UsageSnapshot } from "./runtime-usage.js";
 export type {
   ContinueMemberOptions, ExternalRuntimeOptions, KillResult, MemberNotice, MessageMemberArgs, MessageResult,
   RecoverInterruptedResult, RecoverReviewResult, ResumeInterruptedMemberArgs, ResumeMemberResult,
-  RetryTaskWithModelArgs, RetryTaskWithModelResult, SpawnMemberArgs, SpawnResult, SwitchModelResult,
+  RetryTaskWithModelArgs, RetryTaskWithModelResult, SpawnMemberArgs, SpawnResult, SwitchModelOptions, SwitchModelResult,
   WaitMembersArgs, WaitMembersResult, WakeDispatchFailure,
 } from "./runtime-contracts.js";
 
@@ -507,8 +507,8 @@ export class ExternalRuntime {
    * streaming is refused, because its current request already runs on the old
    * model. The target is validated before anything is mutated.
    */
-  switchModel(board: TaskBoard, memberId: string, newModelAlias: string): Promise<SwitchModelResult> {
-    return this.members.switchModel(board, memberId, newModelAlias);
+  switchModel(board: TaskBoard, memberId: string, newModelAlias: string, options?: SwitchModelOptions): Promise<SwitchModelResult> {
+    return this.members.switchModel(board, memberId, newModelAlias, options);
   }
 
   /** Assigns the same task revision chain to a fresh member on another model. */

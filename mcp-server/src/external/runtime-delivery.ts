@@ -152,7 +152,7 @@ export class RuntimeDelivery {
     const memberId = record.memberId;
     this.reserveQueueSlot(record, message, redacted + (reworkOrigin?.reviewOutput ?? ""));
     const steering = this.steeringState(record);
-    steering.effort.set(message, effort ?? record.defaultEffort);
+    steering.effort.set(message, effort ?? record.switchedEffort ?? record.defaultEffort);
     if (deliveryMode === "follow_up") {
       // Queued until the member would otherwise stop, so it cannot derail work.
       try {

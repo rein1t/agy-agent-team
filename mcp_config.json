@@ -6,7 +6,7 @@
         "${PLUGIN_ROOT}/dist/mcp-server/index.js"
       ],
       "env": {
-        "AGENT_TEAM_PLUGIN_VERSION": "1.2.0",
+        "AGENT_TEAM_PLUGIN_VERSION": "1.3.0",
         "AGENT_TEAM_STATE_DIR": ".agent-team",
         "AGENT_TEAM_MAX_TASKS": "256"
       },
@@ -24,6 +24,7 @@
         "team_task_update": {
           "eager": true
         },
+        "team_board_summary": { "eager": false },
         "team_external_list_models": {
           "eager": false
         },
@@ -50,6 +51,7 @@
         "team_ui_plan_decide": { "eager": false },
         "team_ui_task_review": { "eager": false },
         "team_ui_get_snapshot": { "eager": false },
+        "team_ui_board_summary": { "eager": false },
         "team_ui_get_avatars": { "eager": false },
         "team_ui_avatar_settings_get": { "eager": false },
         "team_ui_avatar_pack_get": { "eager": false },

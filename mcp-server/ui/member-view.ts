@@ -2,6 +2,7 @@ import { formatDateTime, getLocale, t, tCompact } from "./i18n/index.js";
 import { type ViewContext } from "./view-context.js";
 import { backendMessage, canSendHostMessage, deliverHostMessage, hostMessageUnavailable, resolveBackendText } from "./host-transport.js";
 import { boardDraftKey, registerPendingDraft, settlePendingDraft, writeDraft, type PendingDraftSettlement } from "./draft-stash.js";
+import { isMemberTurnEffort, MEMBER_TURN_REASONING_EFFORTS } from "../src/external/member-capabilities.js";
 import type { UiNode, UiTask } from "../src/ui/contract.js";
 import { readAvatarImageSrc, renderAvatar, STATE_LABEL, type ResolvedAvatar } from "./avatar-view.js";
 import { displayBlockReason, extractNodeErrorSummary } from "./attention.js";
@@ -20,6 +21,24 @@ import { actionButton, cacheMetrics, chip, compactTokens, copyText, effectiveCos
 const MAX_MESSAGE_LENGTH = 500;
 const MAX_RELAY_LENGTH = 500;
 const KILL_ARM_MS = 4_000;
+const GRANT_FIELDS = {
+  extra_turns: { max: 1_000, step: "1", label: "memberDetail.budgetGrant.turns" },
+  extra_tokens: { max: 10_000_000, step: "1", label: "memberDetail.budgetGrant.tokens" },
+  extra_cost_usd: { max: 1_000_000, step: "any", label: "memberDetail.budgetGrant.cost" },
+} as const;
+type GrantField = keyof typeof GRANT_FIELDS;
+interface BudgetGrantDraft {
+  values: Partial<Record<GrantField, string>>;
+  error?: string;
+  acceptedWindow?: string;
+}
+
+function budgetGrantFields(node: UiNode): GrantField[] {
+  const fields: GrantField[] = ["extra_turns"];
+  if (node.budget_exhausted?.includes("tokens")) fields.push("extra_tokens");
+  if (node.budget_exhausted?.includes("cost")) fields.push("extra_cost_usd");
+  return fields;
+}
 const NATIVE_CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 
@@ -107,6 +126,15 @@ export function createMemberView(ctx: ViewContext, actions: {
   let renderedSession: number | undefined;
   let nativeLinkMount: { wrap: HTMLElement; composer: HTMLElement; link?: { uri: string; row: HTMLElement } } | undefined;
   const continueControls = new WeakMap<HTMLElement, { increment: number; quick: boolean; revision: number }>();
+
+  const budgetGrantDrafts = new Map<string, BudgetGrantDraft>();
+  let budgetGrantMount: {
+    form: HTMLFormElement;
+    signature: string;
+    windows: HTMLElement;
+    error: HTMLElement;
+    controls: (HTMLInputElement | HTMLButtonElement)[];
+  } | undefined;
 
   function memberTarget(node: UiNode) {
     return { member_id: node.id, ...(node.created_at ? { expected_created_at: Date.parse(node.created_at) } : {}) };
@@ -276,19 +304,24 @@ export function createMemberView(ctx: ViewContext, actions: {
     }
   }
 
-  async function switchMemberModel(node: UiNode, modelAlias: string): Promise<void> {
-    const token = state.token;
-    if (!token || !modelAlias || state.statusKind !== "none") return;
+  async function switchMemberModel(node: UiNode, modelAlias: string, effort: string): Promise<void> {
+    const viewToken = state.token;
+    if (!viewToken || !modelAlias || state.statusKind !== "none" || state.sending) return;
     const live = findNode(node.id);
-    if (!live || live.created_at !== node.created_at || !live.can_switch_model) {
+    if (!live || live.created_at !== node.created_at || !live.can_switch_model || state.snapshot?.runtime_connected === false) {
       showToast(t("memberDetail.switchMemberModel.showToast"), "error");
       return;
     }
     const key = draftKey(live), session = state.sessionGeneration;
-    const current = () => state.token === token && isCurrentMember(live.id, key, session);
+    const current = () => state.token === viewToken && isCurrentMember(live.id, key, session);
+    const reasoningEffort = isMemberTurnEffort(effort) && effort !== live.reasoning_effort ? effort : undefined;
+    if (modelAlias === (live.model_alias ?? "") && reasoningEffort === undefined) return;
+    state.sending = true;
+    syncActionAvailability(live);
     try {
       const result = await callServerTool("team_ui_member_switch_model", {
-        view_token: token, ...memberTarget(live), model_alias: modelAlias,
+        view_token: viewToken, ...memberTarget(live), model_alias: modelAlias,
+        ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
       });
       if (!current()) return;
       if (result.isError) {
@@ -300,7 +333,152 @@ export function createMemberView(ctx: ViewContext, actions: {
       }
     } catch {
       if (current()) showToast(t("memberDetail.switchMemberModel.showToast2"), "error");
+    } finally {
+      endMemberAction(viewToken, session);
     }
+  }
+
+  function endMemberAction(viewToken: string, session: number): void {
+    if (state.token !== viewToken || state.sessionGeneration !== session) return;
+    state.sending = false;
+    const selected = findNode(state.selectedNodeId);
+    if (state.surface === "member" && selected) syncActionAvailability(selected);
+  }
+
+  function canGrantBudget(node: UiNode): boolean {
+    return node.kind === "external" && state.snapshot?.runtime_connected !== false && state.statusKind === "none"
+      && node.runtime_live !== false && node.can_continue_budget === true && node.budget_cost_reason !== "unmeasurable";
+  }
+
+  function grantWindowKey(node: UiNode): string {
+    return JSON.stringify([node.max_turns, node.prompt_tokens_limit, node.prompt_cost_limit]);
+  }
+
+  function buildBudgetGrant(node: UiNode, fields: GrantField[], signature: string): NonNullable<typeof budgetGrantMount> {
+    const key = draftKey(node);
+    const draft: BudgetGrantDraft = budgetGrantDrafts.get(key) ?? { values: {} };
+    budgetGrantDrafts.set(key, draft);
+    const form = el("form", "member-budget-grant");
+    form.noValidate = true;
+    const windows = el("div", "member-budget-windows");
+    const error = el("div", "member-budget-error");
+    error.setAttribute("role", "alert");
+    const inputs = fields.map(field => {
+      const spec = GRANT_FIELDS[field];
+      const label = el("label");
+      label.append(setReaderCopy(el("span"), null, () => t(spec.label)));
+      const input = el("input");
+      input.name = field;
+      input.type = "number";
+      input.inputMode = field === "extra_cost_usd" ? "decimal" : "numeric";
+      if (field !== "extra_cost_usd") input.min = "1";
+      input.max = String(spec.max);
+      input.step = spec.step;
+      input.required = true;
+      input.value = draft.values[field] ?? (field === "extra_turns" ? String(continueIncrementFor(node)) : "");
+      input.addEventListener("input", () => { draft.values[field] = input.value; });
+      label.append(input);
+      return { field, label, input };
+    });
+    const confirm = markAction(el("button", "btn btn-gold"), "budget-grant");
+    confirm.type = "submit";
+    setReaderCopy(confirm, null, () => t("memberDetail.budgetGrant.confirm"));
+    const row = el("div", "member-budget-fields");
+    row.append(...inputs.map(({ label }) => label), confirm);
+    form.append(windows, row, error);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const viewToken = state.token, session = state.sessionGeneration;
+      const live = findNode(node.id);
+      if (!viewToken || state.sending || !elements.memberActions.contains(form) || state.selectedNodeId !== node.id
+        || !live || draftKey(live) !== key || !canGrantBudget(live)
+        || budgetGrantFields(live).join() !== fields.join()) return;
+      const target = memberTarget(live);
+      if (target.expected_created_at === undefined || !Number.isSafeInteger(target.expected_created_at) || target.expected_created_at <= 0) {
+        draft.error = t("memberDetail.budgetGrant.conflict");
+        syncActionAvailability(live);
+        return;
+      }
+      const window = grantWindowKey(live);
+      const grants: Partial<Record<GrantField, number>> = {};
+      for (const { field, input } of inputs) draft.values[field] = input.value;
+      for (const { field, input } of inputs) {
+        const value = input.valueAsNumber;
+        const spec = GRANT_FIELDS[field];
+        if (!Number.isFinite(value) || value <= 0 || value > spec.max || (spec.step === "1" && !Number.isSafeInteger(value))) {
+          draft.error = t(spec.step === "1" ? "memberDetail.budgetGrant.invalidInteger" : "memberDetail.budgetGrant.invalidDecimal",
+            { field: t(spec.label), max: spec.max });
+          syncActionAvailability(live);
+          input.focus();
+          return;
+        }
+        grants[field] = value;
+      }
+      const current = () => state.token === viewToken && isCurrentMember(live.id, key, session);
+      state.sending = true;
+      syncActionAvailability(live);
+      try {
+        const result = await callServerTool("team_ui_member_action", {
+          view_token: viewToken, ...target, action: "continue", ...grants,
+        });
+        if (!current()) return;
+        const backendError = payloadOf(result)?.error;
+        if (result.isError || backendError !== undefined) {
+          const conflict = readRecord(backendError)?.code === "TEAM_CONFLICT";
+          draft.error = backendMessage(backendError) || t(conflict ? "memberDetail.budgetGrant.conflict" : "memberDetail.budgetGrant.failed");
+        } else {
+          // A poll can still return the pre-grant snapshot. Don't re-arm that window.
+          draft.acceptedWindow = window;
+          if (budgetGrantMount?.signature === signature) budgetGrantMount.form.remove();
+          showToast(t("memberDetail.budgetGrant.success"), "ok");
+          void runPoll();
+        }
+      } catch {
+        if (current()) draft.error = t("memberDetail.budgetGrant.failed");
+      } finally {
+        endMemberAction(viewToken, session);
+      }
+    });
+    return { form, signature, windows, error, controls: [...inputs.map(({ input }) => input), confirm] };
+  }
+
+  function syncBudgetGrant(node: UiNode, anchor: HTMLElement): void {
+    const fields = budgetGrantFields(node);
+    const key = draftKey(node);
+    const eligible = canGrantBudget(node) && fields.length > 1;
+    const acceptedWindow = budgetGrantDrafts.get(key)?.acceptedWindow;
+    if (acceptedWindow !== undefined && (!eligible || acceptedWindow !== grantWindowKey(node))) budgetGrantDrafts.delete(key);
+    if (!eligible || acceptedWindow === grantWindowKey(node)) {
+      budgetGrantMount?.form.remove();
+      budgetGrantMount = undefined;
+      return;
+    }
+    const signature = JSON.stringify([key, fields]);
+    if (budgetGrantMount?.signature !== signature || !elements.memberActions.contains(budgetGrantMount.form)) {
+      budgetGrantMount?.form.remove();
+      budgetGrantMount = buildBudgetGrant(node, fields, signature);
+      anchor.parentElement?.insertBefore(budgetGrantMount.form, anchor);
+    }
+    const { windows, error, controls } = budgetGrantMount;
+    const amounts: string[] = [];
+    const show = (value: number | undefined, format: (n: number) => string) => value === undefined ? "—" : format(value);
+    if (node.prompt_tokens_used !== undefined || node.prompt_tokens_limit !== undefined) {
+      amounts.push(t("memberDetail.budgetGrant.tokenWindow", {
+        used: show(node.prompt_tokens_used, n => n.toLocaleString(getLocale())),
+        limit: show(node.prompt_tokens_limit, n => n.toLocaleString(getLocale())),
+      }));
+    }
+    if (node.prompt_cost_used !== undefined || node.prompt_cost_limit !== undefined) {
+      amounts.push(t("memberDetail.budgetGrant.costWindow", {
+        used: show(node.prompt_cost_used, String), limit: show(node.prompt_cost_limit, String),
+      }));
+    }
+    setText(windows, amounts.join(" · "));
+    windows.hidden = amounts.length === 0;
+    const message = budgetGrantDrafts.get(key)?.error ?? "";
+    setText(error, message);
+    error.hidden = message === "";
+    for (const control of controls) control.disabled = state.sending;
   }
 
   /** Prefer the value the runtime reports for this member over the board policy. */
@@ -459,10 +637,9 @@ export function createMemberView(ctx: ViewContext, actions: {
       if (displayBlockReason(node)) row.append(setReaderCopy(chip(""), null, () => displayBlockReason(node)));
       wrap.append(row);
     } else if (external && isBlocked(node) && node.block_reason) {
-      // Only the runtime knows which blockers adding turns cannot clear; never
-      // offer the continue button for them, but keep the reason visible.
       const row = el("div", "member-quick-row");
-      row.append(setReaderCopy(chip(""), null, () => displayBlockReason(node)), setReaderCopy(note(""), null, () => t("memberDetail.buildNodeActions.note4")));
+      row.append(setReaderCopy(chip(""), null, () => displayBlockReason(node)));
+      if (!canGrantBudget(node)) row.append(setReaderCopy(note(""), null, () => t("memberDetail.buildNodeActions.note4")));
       wrap.append(row);
     }
     if (external) {
@@ -471,19 +648,41 @@ export function createMemberView(ctx: ViewContext, actions: {
       wrap.append(budgetNote);
     }
     if (external && node.can_switch_model && state.availableModelAliases.length > 0) {
-      const switchRow = el("div", "member-quick-row");
-      const sel = el("select", "member-model-select") as HTMLSelectElement;
+      const switchRow = el("div", "member-quick-row member-switch-row");
+      const sel = markAction(el("select", "member-model-select"), "model-select");
       setReaderCopy(sel, "aria-label", () => t("memberDetail.buildNodeActions.setAttribute"));
-      markAction(sel, "model-select");
-      for (const item of state.availableModelAliases) {
+      const aliases = state.availableModelAliases.map(item => item.alias);
+      if (node.model_alias && !aliases.includes(node.model_alias)) aliases.unshift(node.model_alias);
+      for (const alias of aliases) {
         const opt = document.createElement("option");
-        opt.value = item.alias;
-        opt.textContent = item.alias;
-        if (item.alias === node.model_alias) opt.selected = true;
+        opt.value = alias;
+        opt.textContent = alias;
+        opt.selected = alias === node.model_alias;
         sel.append(opt);
       }
-      const applyBtn = markAction(setReaderCopy(actionButton("", () => void switchMemberModel(node, sel.value), "btn btn-ghost"), null, () => t("memberDetail.buildNodeActions.applyBtn")), "switch-model");
-      switchRow.append(sel, applyBtn);
+      if (node.model_alias) sel.value = node.model_alias;
+      const effortSel = markAction(el("select", "member-effort-select"), "effort-select");
+      setReaderCopy(effortSel, "aria-label", () => t("memberDetail.effort.label"));
+      const efforts = ["", ...MEMBER_TURN_REASONING_EFFORTS, ...(node.reasoning_effort === "minimal" ? ["minimal" as const] : [])] as const;
+      for (const effort of efforts) {
+        const opt = document.createElement("option");
+        opt.value = effort;
+        opt.disabled = effort === "minimal";
+        opt.selected = effort === (node.reasoning_effort ?? "");
+        effortSel.append(setReaderCopy(opt, null, () => t(`memberDetail.effort.${effort || "default"}`)));
+      }
+      effortSel.value = node.reasoning_effort ?? "";
+      const syncSelection = () => {
+        const live = findNode(node.id);
+        if (live && isCurrentMember(live.id, key, session) && elements.memberActions.contains(switchRow)) syncActionAvailability(live);
+      };
+      sel.addEventListener("change", syncSelection);
+      effortSel.addEventListener("change", syncSelection);
+      const applyBtn = markAction(setReaderCopy(actionButton("", () => {
+        if (state.selectedNodeId === node.id && isCurrentMember(node.id, key, session)
+          && elements.memberActions.contains(applyBtn)) void switchMemberModel(node, sel.value, effortSel.value);
+      }, "btn btn-ghost"), null, () => t("memberDetail.effort.apply")), "switch-model");
+      switchRow.append(sel, effortSel, applyBtn);
       wrap.append(switchRow);
     }
     if (external && node.can_message) {
@@ -607,10 +806,15 @@ export function createMemberView(ctx: ViewContext, actions: {
       }
     };
     const canContinue = canOperate && Boolean(node.can_continue);
-    setDisabled("continue", !canContinue);
-    const canSwitch = canOperate && Boolean(node.can_switch_model) && state.availableModelAliases.length > 0;
+    setDisabled("continue", !canContinue || state.sending);
+    const canSwitch = canOperate && Boolean(node.can_switch_model) && state.availableModelAliases.length > 0 && !state.sending;
+    const sel = elements.memberActions.querySelector<HTMLSelectElement>('[data-member-action="model-select"]');
+    const effortSel = elements.memberActions.querySelector<HTMLSelectElement>('[data-member-action="effort-select"]');
     setDisabled("model-select", !canSwitch);
-    setDisabled("switch-model", !canSwitch);
+    setDisabled("effort-select", !canSwitch);
+    const modelUnchanged = sel?.value === (node.model_alias ?? "");
+    const effortUnchanged = effortSel?.value === "" || effortSel?.value === (node.reasoning_effort ?? "");
+    setDisabled("switch-model", !canSwitch || !sel?.value || (modelUnchanged && effortUnchanged));
     setDisabled("send", !canOperate || !node.can_message || state.sending);
     setDisabled("relay", !canRelay || state.relaySending);
     setDisabled("kill", !canOperate || !node.can_kill);
@@ -620,9 +824,13 @@ export function createMemberView(ctx: ViewContext, actions: {
       : t("memberDetail.syncActionAvailability.setText2", { hostUnavailableMessage: hostMessageUnavailable() }));
     const budgetNote = elements.memberActions.querySelector<HTMLElement>(".member-budget-hint");
     if (budgetNote) {
-      const hint = canOperate && node.runtime_live !== false && (isBlocked(node) || node.can_continue) ? budgetHint(node) : null;
+      syncBudgetGrant(node, budgetNote);
+      const hint = canOperate && node.runtime_live !== false && (isBlocked(node) || node.can_continue)
+        ? budgetHint(node) : null;
       setText(budgetNote, hint ?? "");
       budgetNote.hidden = hint === null;
+    } else {
+      budgetGrantMount = undefined;
     }
     const increment = continueIncrementFor(node);
     const armed = state.killArmedNodeId === node.id;
@@ -736,6 +944,7 @@ export function createMemberView(ctx: ViewContext, actions: {
     manualSignature = "";
     worktree = undefined;
     nativeLinkMount = undefined;
+    budgetGrantMount = undefined;
     resetKillArm();
     resetDetailAvatar();
     disposeTranscript();
@@ -782,7 +991,8 @@ export function createMemberView(ctx: ViewContext, actions: {
     const modelName = expanded && node.model_alias && node.model_name !== node.model_alias && node.model_name !== node.label
       ? node.model_name : undefined;
     const blockReason = displayBlockReason(node);
-    const key = JSON.stringify([locale, node.kind, modelName, node.protocol, node.read_only, blockReason,
+    const effort = node.kind === "external" ? node.reasoning_effort : undefined;
+    const key = JSON.stringify([locale, node.kind, modelName, node.protocol, node.read_only, blockReason, effort,
       expanded ? node.updated_at : null, node.kind === "external" ? [node.turns_used, node.max_turns,
         runtimeConnected ? node.turn_count : null] : null]);
     if (!force && key === headMetaKey) return;
@@ -790,6 +1000,7 @@ export function createMemberView(ctx: ViewContext, actions: {
     meta.append(setReaderCopy(chip(""), null, () => KIND_LABEL[node.kind]));
     if (modelName) meta.append(chip(modelName));
     if (node.protocol) meta.append(chip(node.protocol));
+    if (effort) meta.append(setReaderCopy(chip(""), null, () => t("memberDetail.effort.current", { effort: t(`memberDetail.effort.${effort}`) })));
     if (node.read_only) meta.append(setReaderCopy(chip(""), null, () => t("memberDetail.updateMetrics.chip")));
     if (blockReason) {
       const reason = () => blockReason;
@@ -1026,9 +1237,13 @@ export function createMemberView(ctx: ViewContext, actions: {
     const hasTranscript = node.kind === "external" && Boolean(state.token);
     const sameNode = renderedActionNodeId === node.id && renderedActionGeneration === node.created_at
       && memberAvatar?.token === state.token && renderedSession === state.sessionGeneration;
+    if (renderedSession !== state.sessionGeneration) budgetGrantDrafts.clear();
     if (!sameNode) {
       // Remove only superseded generations of this ID, never unrelated drafts.
       const key = draftKey(node);
+      for (const stored of budgetGrantDrafts.keys()) {
+        if (stored !== key && (stored === node.id || stored.startsWith(node.id + "\u0000"))) budgetGrantDrafts.delete(stored);
+      }
       for (const map of [state.drafts, state.draftVersions, state.relayDrafts, state.relayDraftVersions]) {
         for (const stored of Object.keys(map ?? {})) {
           if (stored !== key && (stored === node.id || stored.startsWith(node.id + "\u0000"))) delete map[stored];
@@ -1055,7 +1270,7 @@ export function createMemberView(ctx: ViewContext, actions: {
       state.token, node.id, node.created_at, node.kind, isBlocked(node), node.block_reason,
       (node as UiNode & { reason_i18n?: unknown; block_reason_i18n?: unknown }).reason_i18n,
       (node as UiNode & { block_reason_i18n?: unknown }).block_reason_i18n, node.can_message, node.can_kill, node.can_continue,
-      node.can_switch_model, node.model_alias, state.killArmedNodeId, state.statusKind, state.availableModelAliases,
+      node.can_switch_model, node.model_alias, node.reasoning_effort, state.killArmedNodeId, state.statusKind, state.availableModelAliases,
       state.snapshot?.runtime_connected, state.snapshot?.continue_turn_increment,
       node.continue_turn_increment, node.budget_exhausted, node.budget_cost_reason,
     ]);

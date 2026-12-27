@@ -358,6 +358,15 @@ const taskBoardView = createTaskBoardView({
   focusRow: elements.boardFocus,
   focusLabel: elements.boardFocusLabel,
   clearFocus: elements.clearBoardFocus,
+  searchInput: document.getElementById("board-search") as HTMLInputElement | null ?? undefined,
+  clearSearch: document.getElementById("board-search-clear") as HTMLButtonElement | null ?? undefined,
+  memberFilter: document.getElementById("board-member-filter") as HTMLSelectElement | null ?? undefined,
+  attentionFilter: document.getElementById("board-attention-filter") as HTMLSelectElement | null ?? undefined,
+  filterStatus: document.getElementById("board-filter-status") ?? undefined,
+  filterFeedback: document.getElementById("board-filter-feedback") ?? undefined,
+  resetFilters: document.getElementById("board-reset-filters") as HTMLButtonElement | null ?? undefined,
+  depsHint: document.getElementById("board-deps-hint") ?? undefined,
+  revealDeps: document.getElementById("board-show-deps") as HTMLButtonElement | null ?? undefined,
   onTask: selectTask,
   onMember: focusMemberInBoard,
   onClearFocus: clearFocus,
@@ -387,7 +396,8 @@ function renderTopology(): void {
     avatarRevision: state.avatarRevision });
 }
 
-function renderBoard(): void {
+function renderBoard(resetFilters = false): void {
+  if (resetFilters) taskBoardView.resetFilters();
   const { tasks, nodes } = state.snapshot ?? { tasks: [], nodes: [] };
   taskBoardView.render({
     tasks,
@@ -856,7 +866,7 @@ function clearSessionState(): void {
   invalidateAvatarRequest();
   clearFocus(false);
   renderTopology();
-  renderBoard();
+  renderBoard(true);
   renderActivity();
 }
 
@@ -901,6 +911,7 @@ function applySnapshot(snapshot: UiSnapshotView, initial: boolean, unchanged = f
       // advance the generation so the newly installed board never inherits old state.
       state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
       state.attentionExpanded = false;
+      state.focusedMemberId = null;
     }
     const { workspaceRoot, dismissedAttentionKeys } = state;
     const boardId = snapshot.board_id;
@@ -939,7 +950,7 @@ function applySnapshot(snapshot: UiSnapshotView, initial: boolean, unchanged = f
       closeDrawer(false);
     }
     renderTopology();
-    renderBoard();
+    renderBoard(boardChanged);
     renderAttentionBanner();
     if (state.surface === "member") renderMemberView();
     else renderDrawer();

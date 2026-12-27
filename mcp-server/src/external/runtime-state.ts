@@ -167,7 +167,9 @@ export interface MemberRecord {
   readonly toolWorkspaceRoot?: string;
   /** Default reasoning effort; recomputed by switchModel() for the new model. */
   defaultEffort: ReasoningEffort;
-  readonly initialEffort?: TurnReasoningEffort;
+  initialEffort?: TurnReasoningEffort;
+  /** Explicit live model switch override, unlike the spawn-only initial effort. */
+  switchedEffort?: TurnReasoningEffort;
   turnEffort: ReasoningEffort;
   relayCount: number;
   readonly createdAt: number;

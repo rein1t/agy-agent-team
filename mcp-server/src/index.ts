@@ -21,7 +21,7 @@ async function startMcpServer(): Promise<void> {
     { Server }, { StdioServerTransport },
     { CallToolRequestSchema, ErrorCode, ListResourcesRequestSchema, ListToolsRequestSchema, McpError, ReadResourceRequestSchema },
     { TaskBoard }, { normalizeBoardId, TeamError }, { PLUGIN_VERSION, UI_RESOURCE_URI },
-    { memberBudgetSummaryOf, memberContinuationEvidenceOf, promptTurnBudgetOf },
+    { memberBudgetSummaryOf, memberContinuationEvidenceOf, promptTurnBudgetOf, promptUsageBudgetOf, reasoningEffortOf },
     { ConfiguredJsonError }, { sameStateDir, startRuntimeControlServer },
     { createToolContext }, { errorEnvelope, toolResult },
     { LEGACY_APPROVAL_MODE_TOOL, registerBoardTools, taskTools, planTools },
@@ -70,18 +70,23 @@ async function startMcpServer(): Promise<void> {
       });
       const snapshot = await runtime.status(board);
       if (!('members' in snapshot)) return undefined;
-      const members = snapshot.members.map((member) => ({
-        member_id: member.member_id,
-        status: member.status,
-        ...(member.model_alias === '' ? {} : { model_alias: member.model_alias }),
-        created_at: member.created_at,
-        ...memberContinuationEvidenceOf(member),
-        ...promptTurnBudgetOf(member),
-        ...(member.block_reason === undefined ? {} : { block_reason: member.block_reason }),
-        ...(member.continue_turn_increment === undefined ? {} : { continue_turn_increment: member.continue_turn_increment }),
-        ...(member.read_only === undefined ? {} : { read_only: member.read_only }),
-        budget: memberBudgetSummaryOf(member.budget),
-      }));
+      const members = snapshot.members.map((member) => {
+        const effort = reasoningEffortOf(member.reasoning_effort);
+        return {
+          member_id: member.member_id,
+          status: member.status,
+          ...(member.model_alias === '' ? {} : { model_alias: member.model_alias }),
+          created_at: member.created_at,
+          ...memberContinuationEvidenceOf(member),
+          ...promptTurnBudgetOf(member),
+          ...promptUsageBudgetOf(member),
+          ...(effort === undefined ? {} : { reasoning_effort: effort }),
+          ...(member.block_reason === undefined ? {} : { block_reason: member.block_reason }),
+          ...(member.continue_turn_increment === undefined ? {} : { continue_turn_increment: member.continue_turn_increment }),
+          ...(member.read_only === undefined ? {} : { read_only: member.read_only }),
+          budget: memberBudgetSummaryOf(member.budget),
+        };
+      });
       return { board_id: board.boardId, workspace_root: board.workspaceRoot, members };
     } catch {
       return undefined;

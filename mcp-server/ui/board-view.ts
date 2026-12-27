@@ -15,6 +15,23 @@ const FILTER_KEYS = { all: "board.filter.all", pending: "board.status.pending", 
 
 type TaskStatus = UiTask["status"];
 type BucketStatus = typeof COLUMN_ORDER[number];
+const UNASSIGNED = ":unassigned";
+const ATTENTION_FILTERS = ["", "blocked", "in_review", "changes_requested", "interrupted"] as const;
+type AttentionFilter = typeof ATTENTION_FILTERS[number];
+
+function matchesMember(task: UiTask, member: UiNode | undefined, filter: string): boolean {
+  return filter === "" || (filter === UNASSIGNED ? !task.owner?.trim() && !member : (member?.id ?? task.owner) === filter);
+}
+
+function matchesAttention(task: UiTask, filter: AttentionFilter): boolean {
+  return filter === "" || (filter === "in_review" || filter === "changes_requested"
+    ? task.review_status === filter : task.status === filter);
+}
+
+function matchesQuery(task: UiTask, member: UiNode | undefined, query: string): boolean {
+  return !query || [task.id, task.subject, task.owner, member?.label, ...task.write_scopes, ...(task.artifact_paths ?? [])]
+    .some(value => value?.toLowerCase().includes(query));
+}
 
 function bucketOf(status: TaskStatus): BucketStatus {
   if (status === "completed") return "completed";
@@ -29,6 +46,15 @@ interface BoardOptions {
   focusRow: HTMLElement;
   focusLabel: HTMLElement;
   clearFocus: HTMLButtonElement;
+  searchInput?: HTMLInputElement | undefined;
+  clearSearch?: HTMLButtonElement | undefined;
+  memberFilter?: HTMLSelectElement | undefined;
+  attentionFilter?: HTMLSelectElement | undefined;
+  filterStatus?: HTMLElement | undefined;
+  filterFeedback?: HTMLElement | undefined;
+  resetFilters?: HTMLButtonElement | undefined;
+  depsHint?: HTMLElement | undefined;
+  revealDeps?: HTMLButtonElement | undefined;
   onTask(task: UiTask): void;
   onMember(id: string): void;
   onClearFocus(): void;
@@ -109,6 +135,30 @@ function idLabel(id: string): string {
 
 function setText(target: HTMLElement, text: string): void {
   if (target.textContent !== text) target.textContent = text;
+}
+
+function setHidden(target: HTMLElement, hidden: boolean): void {
+  if (target.hidden !== hidden) target.hidden = hidden;
+}
+
+function setData(target: HTMLElement, key: string, value: string | undefined): void {
+  if (target.dataset[key] === value) return;
+  if (value === undefined) delete target.dataset[key];
+  else target.dataset[key] = value;
+}
+
+function walkDependencies(origin: string, graph: ReadonlyMap<string, readonly string[]>): Set<string> {
+  const visited = new Set([origin]);
+  const stack = [origin];
+  while (stack.length) {
+    for (const id of graph.get(stack.pop()!) ?? []) {
+      if (visited.has(id)) continue;
+      visited.add(id);
+      stack.push(id);
+    }
+  }
+  visited.delete(origin);
+  return visited;
 }
 
 function syncChildren(parent: HTMLElement, children: readonly HTMLElement[], changedRows?: ReadonlySet<HTMLElement>): void {
@@ -208,6 +258,14 @@ export function createTaskBoardView(options: BoardOptions) {
       main.focus({ preventScroll: true });
       main.click();
     });
+    item.addEventListener("pointerenter", () => previewTask("pointer", task.id));
+    item.addEventListener("pointerleave", () => endPreview("pointer", task.id));
+    item.addEventListener("focusin", ({ relatedTarget }) => {
+      if (!(relatedTarget instanceof Node) || !item.contains(relatedTarget)) previewTask("keyboard", task.id);
+    });
+    item.addEventListener("focusout", ({ relatedTarget }) => {
+      if (!(relatedTarget instanceof Node) || !item.contains(relatedTarget)) endPreview("keyboard", task.id);
+    });
     return row;
   }
 
@@ -236,14 +294,89 @@ export function createTaskBoardView(options: BoardOptions) {
   }));
   let state: BoardState = { tasks: [], nodes: [], focusedMemberId: null, focusedTaskId: null };
   let filter: Filter = "all";
+  let memberFilter = "";
+  let memberOptionsKey = "";
+  let attentionFilter: AttentionFilter = "";
+  let query = "";
+  let visibleIds = new Set<string>();
+  let graphKey = "";
+  const taskStatus = new Map<string, TaskStatus>();
+  const upstreamMap = new Map<string, readonly string[]>();
+  const downstreamMap = new Map<string, string[]>();
+  const preview = { pointer: null as string | null, keyboard: null as string | null };
+  let previewMode: keyof typeof preview = "pointer";
+  let depOrigin: string | null = null;
+  let hiddenChainOrigin: string | null = null;
   let preferKanban = true;
   let lastPaint = "";
   let lastAssets: (AvatarAsset | undefined)[] = [];
   let disposed = false;
   const controls = new AbortController();
-  const onClick = (target: HTMLButtonElement, callback: () => void) => {
-    target.addEventListener("click", callback, { signal: controls.signal });
+  const { searchInput, clearSearch, attentionFilter: attentionSelect, memberFilter: memberSelect,
+    filterStatus, filterFeedback, resetFilters: resetButton, depsHint, revealDeps } = options;
+  const onClick = (target: HTMLButtonElement | undefined, callback: () => void) => {
+    target?.addEventListener("click", callback, { signal: controls.signal });
   };
+
+  function syncFilterControls(locale: string): void {
+    if (memberSelect) {
+      const key = JSON.stringify([locale, state.nodes.map(({ id, label }) => [id, label])]);
+      if (key !== memberOptionsKey) {
+        memberOptionsKey = key;
+        const members: [string, string][] = [["", t("board.filter.allMembers")], [UNASSIGNED, t("board.filter.unassigned")],
+          ...state.nodes.map(({ id, label }): [string, string] => [id, label])];
+        memberSelect.replaceChildren(...members.map(([id, label]) => {
+          const option = el("option", "");
+          option.value = id;
+          option.textContent = label;
+          return option;
+        }));
+      }
+      if (memberSelect.value !== memberFilter) memberSelect.value = memberFilter;
+    }
+    if (attentionSelect && attentionSelect.value !== attentionFilter) attentionSelect.value = attentionFilter;
+    syncClearSearch();
+  }
+
+  function syncDependencyHighlight(refresh = false): void {
+    const activePreview = [preview[previewMode], preview[previewMode === "pointer" ? "keyboard" : "pointer"]]
+      .find(id => id !== null && visibleIds.has(id));
+    const locked = state.focusedTaskId;
+    const origin = activePreview ?? (locked !== null && taskStatus.has(locked) ? locked : null);
+    if (!refresh && origin === depOrigin) return;
+    depOrigin = origin;
+    const upstream = origin === null ? undefined : walkDependencies(origin, upstreamMap);
+    const downstream = origin === null ? undefined : walkDependencies(origin, downstreamMap);
+    for (const id of visibleIds) {
+      const { item } = rows.get(id)!;
+      // Upstream takes precedence if a cycle makes a card both a prerequisite and a dependent.
+      const role = id === origin ? "origin" : upstream?.has(id) ? "upstream" : downstream?.has(id) ? "downstream" : undefined;
+      setData(item, "depRole", role);
+      setData(item, "depState", role === "upstream" ? (taskStatus.get(id) === "completed" ? "done" : "blocking") : undefined);
+      setData(item, "depDim", origin !== null && !role ? "true" : undefined);
+    }
+    if (depsHint && (origin !== null || refresh)) {
+      // Keep a preview-only notice reachable after the pointer/keyboard leaves
+      // its card. A new preview, persistent selection or repaint updates it.
+      const isHidden = (id: string) => taskStatus.has(id) && !visibleIds.has(id);
+      hiddenChainOrigin = upstream && [...upstream].some(isHidden) || downstream && [...downstream].some(isHidden)
+        ? origin : null;
+      setHidden(depsHint, hiddenChainOrigin === null);
+    }
+  }
+
+  function previewTask(mode: keyof typeof preview, id: string): void {
+    if (!visibleIds.has(id)) return;
+    preview[mode] = id;
+    previewMode = mode;
+    syncDependencyHighlight();
+  }
+
+  function endPreview(mode: keyof typeof preview, id: string): void {
+    if (preview[mode] !== id) return;
+    preview[mode] = null;
+    syncDependencyHighlight();
+  }
   const filterViews = new Map(FILTER_ORDER.map((status) => {
     const control = button("board-filter");
     control.dataset.filter = status;
@@ -274,6 +407,72 @@ export function createTaskBoardView(options: BoardOptions) {
     flipLayout(board, ".task-card", () => resize(true));
   });
   onClick(clearFocus, () => options.onClearFocus());
+
+  function clearQuery(): void {
+    query = "";
+    if (searchInput?.value) searchInput.value = "";
+    syncClearSearch();
+  }
+
+  function resetExtended(): void {
+    clearQuery();
+    memberFilter = attentionFilter = "";
+  }
+
+  function resetFromControls(): void {
+    const restoreFocus = document.activeElement === resetButton || document.activeElement === revealDeps;
+    filter = "all";
+    resetExtended();
+    if (state.focusedMemberId) options.onClearFocus();
+    paint();
+    if (restoreFocus) (searchInput ?? filterViews.get("all")!.control).focus({ preventScroll: true });
+  }
+
+  // Clicking a field is not a click on the background (which clears focus).
+  for (const field of [searchInput, memberSelect, attentionSelect]) {
+    field?.addEventListener("click", event => event.stopPropagation(), { signal: controls.signal });
+  }
+  function syncClearSearch(): void {
+    const disabled = !searchInput?.value;
+    if (clearSearch && clearSearch.disabled !== disabled) clearSearch.disabled = disabled;
+  }
+
+  searchInput?.addEventListener("input", () => {
+    query = searchInput.value.trim().toLowerCase();
+    syncClearSearch();
+    paint();
+  }, { signal: controls.signal });
+  searchInput?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || !searchInput.value) return;
+    event.preventDefault();
+    clearQuery();
+    paint();
+  }, { signal: controls.signal });
+  onClick(clearSearch, () => {
+    searchInput?.focus({ preventScroll: true });
+    clearQuery();
+    paint();
+  });
+  memberSelect?.addEventListener("change", () => {
+    memberFilter = memberSelect.value;
+    if (memberFilter && memberFilter !== UNASSIGNED) options.onMember(memberFilter);
+    else if (state.focusedMemberId) options.onClearFocus();
+    paint();
+  }, { signal: controls.signal });
+  attentionSelect?.addEventListener("change", () => {
+    const value = ATTENTION_FILTERS.find(value => value === attentionSelect.value);
+    attentionFilter = value ?? "";
+    paint();
+  }, { signal: controls.signal });
+  onClick(resetButton, resetFromControls);
+  onClick(revealDeps, () => {
+    const id = hiddenChainOrigin;
+    resetFromControls();
+    const row = id === null ? undefined : rows.get(id);
+    if (!row) return;
+    row.main.focus({ preventScroll: true });
+    row.item.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 
   function updateRow(
     row: ReturnType<typeof createRow>, task: UiTask, member: UiNode | undefined, focus: UiNode | undefined,
@@ -316,8 +515,9 @@ export function createTaskBoardView(options: BoardOptions) {
         fallbackOwner.title = task.owner;
       }
     }
-    blocked.hidden = blockers.length === 0 && !statusBadge;
-    setText(blocked, statusBadge ? TASK_STATUS_LABEL[task.status] : blockers.length ? t("board.blockers.count", { count: blockers.length }) : "");
+    const waiting = blockers.length ? t("board.deps.waiting", { count: blockers.length }) : "";
+    blocked.hidden = !waiting && !statusBadge;
+    setText(blocked, [statusBadge ? TASK_STATUS_LABEL[task.status] : "", waiting].filter(Boolean).join(" · "));
     const reason = task.status_reason ?? TASK_STATUS_LABEL[task.status];
     blocked.title = statusBadge
       ? (blockers.length ? t("board.blockers.waitingCount", { reason, count: blockers.length }) : reason)
@@ -385,8 +585,8 @@ export function createTaskBoardView(options: BoardOptions) {
     const turns = new Map(state.nodes.map(node => [node, extractTurnBadge(node)]));
     const signature = JSON.stringify([
       state.focusedMemberId, state.focusedTaskId, state.taskCount,
-      filter, board.dataset.layout, compact, locale, state.avatarRevision,
-      state.tasks.map((task, index) => [taskFields[index], task.blocked_by]),
+      filter, query, memberFilter, attentionFilter, board.dataset.layout, compact, locale, state.avatarRevision,
+      state.tasks.map((task, index) => [taskFields[index], task.blocked_by, query && [task.write_scopes, task.artifact_paths]]),
       state.nodes.map(node => [node.id, node.label, node.kind, node.state, node.accent, node.task_ids, turns.get(node)]),
     ]);
     const assets = state.nodes.map(node => options.avatarFor(node));
@@ -410,7 +610,24 @@ export function createTaskBoardView(options: BoardOptions) {
     const boardHadFocus = active instanceof HTMLElement &&
       (board.contains(active) || layoutToggle === active || clearFocus === active);
     const counts = { all: state.tasks.length, pending: 0, in_progress: 0, completed: 0 };
-    const taskStatus = new Map(state.tasks.map((task) => [task.id, task.status] as const));
+    const visibleCounts = { pending: 0, in_progress: 0, completed: 0 };
+    const extended = Boolean(query || memberFilter || attentionFilter);
+    const nextGraphKey = JSON.stringify(state.tasks.map(({ id, status, blocked_by }) => [id, status, blocked_by]));
+    if (graphKey !== nextGraphKey) {
+      graphKey = nextGraphKey;
+      taskStatus.clear();
+      upstreamMap.clear();
+      downstreamMap.clear();
+      for (const { id, status, blocked_by } of state.tasks) {
+        taskStatus.set(id, status);
+        upstreamMap.set(id, blocked_by);
+        for (const predecessor of blocked_by) {
+          const dependents = downstreamMap.get(predecessor);
+          if (dependents) dependents.push(id);
+          else downstreamMap.set(predecessor, [id]);
+        }
+      }
+    }
     const focus = state.nodes.find((node) => node.id === state.focusedMemberId);
     const ownersByTask = new Map<string, UiNode[]>();
     for (const node of state.nodes) {
@@ -427,16 +644,22 @@ export function createTaskBoardView(options: BoardOptions) {
       const status = bucketOf(task.status);
       counts[status] += 1;
       let row = rows.get(task.id);
-      const visible = filter === "all" || status === filter;
-      if (!visible && !row) continue;
+      const inBucket = filter === "all" || status === filter;
+      if (!inBucket && !row) continue;
       const member = resolveOwner(task, state.nodes, ownersByTask.get(task.id) ?? []);
+      const visible = inBucket && (!extended || (matchesMember(task, member, memberFilter)
+        && matchesAttention(task, attentionFilter) && matchesQuery(task, member, query)));
+      if (!visible && !row) continue;
       if (!row) { row = createRow(task); rows.set(task.id, row); }
       row.task = task;
       row.member = member;
       row.memberId = member?.id ?? null;
       if (!visible) continue;
-      const blockers = task.status === "completed" || (task.status === "pending" && task.ready)
-        ? [] : task.blocked_by.filter((id) => taskStatus.get(id) !== "completed");
+      ++visibleCounts[status];
+      const blockers = task.status === "completed" ? [] : [...new Set(task.blocked_by)].filter((id) => {
+        const predecessor = taskStatus.get(id);
+        return predecessor === undefined ? !task.ready : predecessor !== "completed";
+      });
       const turn = task.status === "in_progress" && member ? turns.get(member) ?? "" : "";
       const asset = member && avatars.get(member);
       const paintKey = JSON.stringify([
@@ -452,22 +675,36 @@ export function createTaskBoardView(options: BoardOptions) {
       entries.push({ task, item: row.item, rank: priority(task) + (focus && member?.id !== focus.id ? 4 : 0) });
     }
     entries.sort((left, right) => left.rank - right.rank);
+    visibleIds = new Set(entries.map(({ task }) => task.id));
+    for (const mode of ["pointer", "keyboard"] as const) {
+      const id = preview[mode];
+      if (id !== null && !visibleIds.has(id)) preview[mode] = null;
+    }
     for (const id of rows.keys()) {
       if (!taskStatus.has(id)) { rows.get(id)?.item.remove(); rows.delete(id); }
     }
-    focusRow.hidden = !focus;
+    setHidden(focusRow, !focus);
     setText(focusLabel, focus ? t("board.focus.active", { member: focus.label }) : "");
-    board.dataset.filter = filter;
+    setData(board, "filter", filter);
     for (const [status, view] of filterViews) {
-      view.control.setAttribute("aria-pressed", String(filter === status));
+      const pressed = String(filter === status);
+      if (view.control.getAttribute("aria-pressed") !== pressed) view.control.setAttribute("aria-pressed", pressed);
       const key = FILTER_KEYS[status];
       setText(view.label, compact ? tCompact(key) : t(key));
-      view.control.title = compact ? t(key) : "";
+      const title = compact ? t(key) : "";
+      if (view.control.title !== title) view.control.title = title;
       setText(view.count, "(" + counts[status] + ")");
     }
+    syncFilterControls(locale);
+    const queryEmpty = !entries.length && (extended || filter !== "all");
+    if (filterFeedback) setText(filterFeedback, [
+      extended ? t("board.filter.count", { shown: entries.length, total: state.tasks.length }) : "",
+      queryEmpty ? t("board.filter.noMatches") : "",
+    ].filter(Boolean).join(" · "));
+    if (filterStatus) setHidden(filterStatus, !extended && !queryEmpty);
     const total = state.taskCount ?? state.tasks.length;
     const capped = total > state.tasks.length;
-    truncated.hidden = !capped;
+    if (truncated.hidden !== !capped) truncated.hidden = !capped;
     setText(truncated, capped
       ? t("board.list.capped", { shown: state.tasks.length, total })
       : "");
@@ -478,17 +715,20 @@ export function createTaskBoardView(options: BoardOptions) {
         if (filter !== "all" && filter !== status) continue;
         setText(column.label, t(FILTER_KEYS[status]));
         setText(column.empty, t("board.empty.column"));
-        setText(column.count, String(counts[status]));
-        column.empty.hidden = counts[status] > 0;
+        setText(column.count, String(visibleCounts[status]));
+        setHidden(column.empty, visibleCounts[status] > 0);
         syncChildren(column.items, entries.filter((entry) => bucketOf(entry.task.status) === status).map(({ item }) => item), changedRows);
-        visibleColumns.push(column.root);
+        if (!queryEmpty || !filterFeedback) visibleColumns.push(column.root);
       }
       syncChildren(board, [truncated, ...visibleColumns]);
     } else {
       syncChildren(flow, entries.map(({ item }) => item), changedRows);
-      setText(empty, filter === "all" ? t("board.empty.shared") : t("board.empty.filtered", { status: t(FILTER_KEYS[filter]) }));
-      syncChildren(board, [truncated, ...(entries.length ? [flow] : [empty])]);
+      setText(empty, extended ? t("board.filter.noMatches") : filter === "all" ? t("board.empty.shared")
+        : t("board.empty.filtered", { status: t(FILTER_KEYS[filter]) }));
+      const content = entries.length ? [flow] : queryEmpty && filterFeedback ? [] : [empty];
+      syncChildren(board, [truncated, ...content]);
     }
+    syncDependencyHighlight(true);
     alignPill(!animate);
     if (boardHadFocus) {
       if (!active.isConnected || active.closest("[hidden]")) filterViews.get(filter)?.control.focus({ preventScroll: true });
@@ -527,16 +767,42 @@ export function createTaskBoardView(options: BoardOptions) {
     refreshLocale() { resize(true); },
     render(next: BoardState): void {
       if (disposed) return;
+      if (memberSelect && state.focusedMemberId !== next.focusedMemberId) {
+        // External focus spotlights; only the dropdown opts into a hard filter.
+        if (next.focusedMemberId === null) {
+          if (memberFilter === state.focusedMemberId) memberFilter = "";
+        } else if (memberFilter && memberFilter !== next.focusedMemberId) {
+          memberFilter = "";
+        }
+      }
+      if (memberFilter && memberFilter !== UNASSIGNED && !next.nodes.some(node => node.id === memberFilter)) {
+        memberFilter = "";
+      }
       state = next;
       paint();
+    },
+    resetFilters(): void {
+      if (disposed) return;
+      resetExtended();
+      preview.pointer = preview.keyboard = null;
+      const priorPaint = lastPaint;
+      paint();
+      if (priorPaint === lastPaint) syncDependencyHighlight(true);
     },
     resize() { resize(true); },
     reveal(id: string): void {
       if (disposed) return;
       const task = state.tasks.find((task) => task.id === id);
       if (!task) return;
-      if (filter !== "all" && bucketOf(task.status) !== filter) {
-        filter = "all";
+      if (!visibleIds.has(id)) {
+        const member = findTaskOwner(task, state.nodes);
+        if (filter !== "all" && bucketOf(task.status) !== filter) filter = "all";
+        if (!matchesQuery(task, member, query)) clearQuery();
+        if (!matchesAttention(task, attentionFilter)) attentionFilter = "";
+        if (!matchesMember(task, member, memberFilter)) {
+          memberFilter = "";
+          if (state.focusedMemberId) options.onClearFocus();
+        }
         paint();
       }
       resize();
@@ -548,6 +814,7 @@ export function createTaskBoardView(options: BoardOptions) {
       controls.abort();
       for (const row of rows.values()) row.item.remove();
       rows.clear();
+      visibleIds.clear();
       truncated.remove();
     },
   };

@@ -6,10 +6,23 @@
  * capability answer is derived from the member's own live snapshot plus its budget
  * window evidence, never from persisted UI node state.
  *
- * can_continue is the Web UI's *turn-only* grant: the Sidecar may only add turns.
- * Token and cost rescues are explicit Lead MCP grants, so the UI must show a hint
- * pointing at Lead instead of pretending the member is one click away.
+ * can_continue remains a turn-only grant. The separate can_continue_budget
+ * capability requires an explicit operator grant for each exhausted dimension.
  */
+
+// Browser-safe mirror of the model config allowlist (covered by contract tests).
+export const MEMBER_TURN_REASONING_EFFORTS = ["off", "low", "medium", "high", "xhigh", "max"] as const;
+type TurnReasoningEffort = typeof MEMBER_TURN_REASONING_EFFORTS[number];
+type ReasoningEffort = TurnReasoningEffort | "minimal";
+const REASONING_EFFORTS: ReadonlySet<unknown> = new Set<ReasoningEffort>(["minimal", ...MEMBER_TURN_REASONING_EFFORTS]);
+
+export function reasoningEffortOf(value: unknown): ReasoningEffort | undefined {
+  return REASONING_EFFORTS.has(value) ? value as ReasoningEffort : undefined;
+}
+
+export function isMemberTurnEffort(value: unknown): value is TurnReasoningEffort {
+  return (MEMBER_TURN_REASONING_EFFORTS as readonly unknown[]).includes(value);
+}
 
 export type MemberCapabilityReason =
   | "not_live"
@@ -29,6 +42,12 @@ export type MemberCostBudgetReason = "unmeasurable" | "exhausted";
 export interface MemberRuntimeEvidence {
   runtime_live?: boolean;
   budget_cost_reason?: MemberCostBudgetReason;
+  can_continue_budget?: boolean;
+  prompt_tokens_used?: number;
+  prompt_tokens_limit?: number;
+  prompt_cost_used?: number;
+  prompt_cost_limit?: number;
+  reasoning_effort?: ReasoningEffort;
 }
 
 /** One budget dimension as exposed by MemberSnapshot.budget. */
@@ -48,6 +67,8 @@ export interface MemberBudgetEvidence {
   readonly exhausted?: readonly string[];
   readonly exceeded?: boolean;
   readonly can_continue?: boolean;
+  /** Veto retained when a redacted summary cannot classify a cost blocker. */
+  readonly grant_blocked?: true;
 }
 
 /** Current prompt window, not the member’s lifetime turn count. */
@@ -55,6 +76,9 @@ export interface MemberPromptTurnBudget {
   readonly turns_used?: number;
   readonly max_turns?: number;
 }
+
+export type MemberPromptUsageBudget = Readonly<Pick<MemberRuntimeEvidence,
+  "prompt_tokens_used" | "prompt_tokens_limit" | "prompt_cost_used" | "prompt_cost_limit">>;
 
 /** Optional evidence from the matching runtime record, never the board's current settings. */
 export interface MemberContinuationEvidence {
@@ -68,7 +92,8 @@ export interface MemberContinuationEvidence {
 }
 
 /** A structural superset of the live MemberSnapshot fields this derivation needs. */
-export interface MemberCapabilitySource extends MemberPromptTurnBudget, Readonly<MemberContinuationEvidence> {
+export interface MemberCapabilitySource extends MemberPromptTurnBudget, MemberPromptUsageBudget, Readonly<MemberContinuationEvidence> {
+  readonly reasoning_effort?: ReasoningEffort;
   readonly member_id: string;
   readonly status: string;
   readonly block_reason?: string | null;
@@ -78,7 +103,8 @@ export interface MemberCapabilitySource extends MemberPromptTurnBudget, Readonly
   readonly budget?: MemberBudgetEvidence | null;
 }
 
-export interface MemberCapability extends MemberPromptTurnBudget, Readonly<MemberContinuationEvidence> {
+export interface MemberCapability extends MemberPromptTurnBudget, MemberPromptUsageBudget, Readonly<MemberContinuationEvidence> {
+  readonly reasoning_effort?: ReasoningEffort;
   readonly member_id: string;
   readonly status: string;
   /** A realtime record owned by a running runtime process. */
@@ -88,6 +114,7 @@ export interface MemberCapability extends MemberPromptTurnBudget, Readonly<Membe
   readonly can_message: boolean;
   /** True only while a turn-only grant can reopen the block. */
   readonly can_continue: boolean;
+  readonly can_continue_budget?: boolean;
   readonly can_continue_reason?: MemberCapabilityReason;
   readonly can_switch_model: boolean;
   readonly can_kill: boolean;
@@ -165,8 +192,12 @@ function costBudgetReasonOf(budget: MemberBudgetEvidence): MemberCostBudgetReaso
     && typeof used === "number" && Number.isFinite(used) && used >= limit ? "exhausted" : undefined;
 }
 
+function hasUnmeasurableCostDetail(budget: MemberBudgetEvidence): boolean {
+  return typeof budget.cost?.detail === "string" && budget.cost.detail.trim() !== "";
+}
+
 /** Keep blockers and confirmed cost meaning when dropping the detailed prompt budget. */
-export function memberBudgetSummaryOf(budget: MemberBudgetEvidence): Pick<MemberBudgetEvidence, "exhausted" | "can_continue"> {
+export function memberBudgetSummaryOf(budget: MemberBudgetEvidence): Pick<MemberBudgetEvidence, "exhausted" | "can_continue" | "grant_blocked"> {
   const summary = { exhausted: exhaustedDimensions(budget) };
   if (!summary.exhausted.includes("cost")) {
     return budget.can_continue === undefined ? summary : { ...summary, can_continue: budget.can_continue };
@@ -174,7 +205,9 @@ export function memberBudgetSummaryOf(budget: MemberBudgetEvidence): Pick<Member
   // A summary-only consumer reads this flag as the kind of cost blocker.
   // Do not let the lossy summary turn contradictory evidence into a reason.
   const reason = costBudgetReasonOf(budget);
-  return reason === undefined ? summary : { ...summary, can_continue: reason === "exhausted" };
+  if (reason !== undefined) return { ...summary, can_continue: reason === "exhausted" };
+  return budget.can_continue === false || hasUnmeasurableCostDetail(budget)
+    ? { ...summary, grant_blocked: true } : summary;
 }
 
 function blockReasonOf(source: MemberCapabilitySource): string | undefined {
@@ -265,6 +298,18 @@ export function replaceMemberRuntimeEvidence(target: MemberRuntimeEvidence, capa
   else delete target.runtime_live;
   if (capability?.budget_cost_reason === undefined) delete target.budget_cost_reason;
   else target.budget_cost_reason = capability.budget_cost_reason;
+  if (capability?.can_continue_budget === true) target.can_continue_budget = true;
+  else delete target.can_continue_budget;
+  for (const field of ["prompt_tokens_used", "prompt_tokens_limit", "prompt_cost_used", "prompt_cost_limit", "reasoning_effort"] as const) {
+    replaceOptionalEvidence(target, field, capability?.[field]);
+  }
+}
+
+function replaceOptionalEvidence<K extends keyof MemberRuntimeEvidence>(
+  target: MemberRuntimeEvidence, key: K, value: MemberRuntimeEvidence[K],
+): void {
+  if (value === undefined) delete target[key];
+  else target[key] = value;
 }
 
 /** Normalizes a runtime snapshot or the flat counters carried by runtime control. */
@@ -283,6 +328,30 @@ export function promptTurnBudgetOf(source: {
   };
 }
 
+function safePromptCost(value: unknown, limit: boolean): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && (limit ? value > 0 : value >= 0) ? value : undefined;
+}
+
+/** Only numeric totals from the current prompt window cross the UI boundary. */
+export function promptUsageBudgetOf(source: {
+  readonly budget?: MemberBudgetEvidence | null;
+  readonly prompt_tokens_used?: unknown;
+  readonly prompt_tokens_limit?: unknown;
+  readonly prompt_cost_used?: unknown;
+  readonly prompt_cost_limit?: unknown;
+}): MemberPromptUsageBudget {
+  const tokensUsed = safeTurnCount(source.budget?.tokens?.used ?? source.prompt_tokens_used, 0);
+  const tokensLimit = safeTurnCount(source.budget?.tokens?.limit ?? source.prompt_tokens_limit, 1);
+  const costUsed = safePromptCost(source.budget?.cost?.used ?? source.prompt_cost_used, false);
+  const costLimit = safePromptCost(source.budget?.cost?.limit ?? source.prompt_cost_limit, true);
+  return {
+    ...(tokensUsed === undefined ? {} : { prompt_tokens_used: tokensUsed }),
+    ...(tokensLimit === undefined ? {} : { prompt_tokens_limit: tokensLimit }),
+    ...(costUsed === undefined ? {} : { prompt_cost_used: costUsed }),
+    ...(costLimit === undefined ? {} : { prompt_cost_limit: costLimit }),
+  };
+}
+
 /** Pure derivation: no IO, no dependency on runtime internals. */
 export function memberCapability(source: MemberCapabilitySource): MemberCapability {
   const status = source.status;
@@ -292,6 +361,12 @@ export function memberCapability(source: MemberCapabilitySource): MemberCapabili
   const exhausted = exhaustedDimensions(source.budget);
   const costReason = status === "blocked" && exhausted.includes("cost") && source.budget
     ? costBudgetReasonOf(source.budget) : undefined;
+  const canContinueBudget = live && status === "blocked" && blockReason === "budget_limit_reached"
+    && (exhausted.includes("tokens") || exhausted.includes("cost"))
+    && costReason !== "unmeasurable" && source.budget?.can_continue !== false
+    && source.budget?.grant_blocked !== true
+    && !(exhausted.includes("cost") && source.budget && hasUnmeasurableCostDetail(source.budget));
+  const effort = reasoningEffortOf(source.reasoning_effort);
   return {
     member_id: source.member_id,
     status,
@@ -308,6 +383,9 @@ export function memberCapability(source: MemberCapabilitySource): MemberCapabili
     can_kill: status !== "killed",
     can_resume: false as const,
     ...promptTurnBudgetOf(source),
+    ...promptUsageBudgetOf(source),
+    ...(effort === undefined ? {} : { reasoning_effort: effort }),
+    ...(canContinueBudget ? { can_continue_budget: true } : {}),
     ...memberContinuationEvidenceOf(source),
     ...(exhausted.length === 0 ? {} : { budget_exhausted: exhausted }),
     ...(costReason === undefined ? {} : { budget_cost_reason: costReason }),

@@ -10,7 +10,7 @@
 <sub>Start with native agents, no setup required, or bring in external models from multiple providers as needed.</sub></p>
 
 <p>
-  <a href="https://github.com/rein1t/agy-agent-team/releases"><img src="https://img.shields.io/badge/version-v1.2.0-f59e0b?style=flat-square" alt="Version v1.2.0" /></a>
+  <a href="https://github.com/rein1t/agy-agent-team/releases"><img src="https://img.shields.io/badge/version-v1.3.0-f59e0b?style=flat-square" alt="Version v1.3.0" /></a>
   <a href="https://antigravity.google/"><img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square" alt="Antigravity Plugin + MCP App" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.19.0-339933?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js >= 22.19.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 License" /></a>
@@ -20,9 +20,9 @@
 
 </div>
 
-Version `1.2.0`. The Lead proposes a plan; once approved, tasks appear on a shared, persistent board that tracks dependencies, revisions, and write scopes. Downstream work starts only after verification and any required independent review pass. Native members need no extra API key, while external models require explicit project-level authorization.
+Version `1.3.0`. The Lead proposes a plan; once approved, tasks appear on a shared, persistent board that tracks dependencies, revisions, and write scopes. Downstream work starts only after verification and any required independent review pass. Native members need no extra API key, while external models require explicit project-level authorization.
 
-> **Quickest start**: Download `agent-team-v1.2.0.zip` from the `v1.2.0` entry on [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) (preferred for manual installation; not Source code) → extract it into a directory that directly contains `plugin.json` and `dist/` → run `agy plugin validate . --strict` and `agy plugin install .` in that directory → restart MCP and start a new conversation. See [Installation](#installation), then copy the [example prompt](#collaboration-example) to run your first collaboration.
+> **Quickest start**: Download `agent-team-v1.3.0.zip` from the `v1.3.0` entry on [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) (preferred for manual installation; not Source code) → extract it into a directory that directly contains `plugin.json` and `dist/` → run `agy plugin validate . --strict` and `agy plugin install .` in that directory → restart MCP and start a new conversation. See [Installation](#installation), then copy the [example prompt](#collaboration-example) to run your first collaboration.
 
 <p align="center">
   <img src="assets/screenshots/en/board.png" alt="Dark-mode collaboration board with task columns and a team topology showing Team Lead, Claude-chan, DeepSeek-chan, GPT-chan, and Qwen-chan" width="100%" />
@@ -36,8 +36,8 @@ Prerequisites: Google Antigravity with a working `agy` CLI and **Node.js ≥ 22.
 
 ### Prebuilt ZIP (preferred for manual installs)
 
-1. Download `agent-team-v1.2.0.zip` from the `v1.2.0` **Assets** on [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases); **do not choose GitHub's auto-generated `Source code (zip)` or `Source code (tar.gz)`** (they are unbuilt source snapshots and omit `dist/`). The four 1.2.0 assets are fixed as `agent-team-v1.2.0.zip`, `agent-team-v1.2.0.zip.sha256`, `agent-team.tar.gz`, and `agent-team.tar.gz.sha256`.
-2. Recommended checksum check: compare `Get-FileHash .\agent-team-v1.2.0.zip -Algorithm SHA256` (or `sha256sum -c agent-team-v1.2.0.zip.sha256`) with the value in `agent-team-v1.2.0.zip.sha256` in the same folder; use `agent-team.tar.gz.sha256` for the tar.gz. Each sidecar matches only its own archive.
+1. Download `agent-team-v1.3.0.zip` from the `v1.3.0` **Assets** on [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases); **do not choose GitHub's auto-generated `Source code (zip)` or `Source code (tar.gz)`** (they are unbuilt source snapshots and omit `dist/`). The four 1.3.0 assets are fixed as `agent-team-v1.3.0.zip`, `agent-team-v1.3.0.zip.sha256`, `agent-team.tar.gz`, and `agent-team.tar.gz.sha256`.
+2. Recommended checksum check: compare `Get-FileHash .\agent-team-v1.3.0.zip -Algorithm SHA256` (or `sha256sum -c agent-team-v1.3.0.zip.sha256`) with the value in `agent-team-v1.3.0.zip.sha256` in the same folder; use `agent-team.tar.gz.sha256` for the tar.gz. Each sidecar matches only its own archive.
 3. Extract the archive into a dedicated directory and confirm that it **directly contains** `plugin.json`, `mcp_config.json`, and `dist/`. If extraction creates an extra wrapper folder, move into the inner directory first.
 4. Run the following in that directory:
 
@@ -53,7 +53,7 @@ Prerequisites: Google Antigravity with a working `agy` CLI and **Node.js ≥ 22.
 <details>
 <summary><b>Prebuilt archive contents and tar.gz details</b></summary>
 
-`agent-team.tar.gz` and `agent-team-v1.2.0.zip` are two archives of the **same payload**: after extraction they contain the same file set and identical per-file bytes. The tar.gz is for marketplaces that require a `.tar.gz` asset (ZIP remains the preferred manual install); extract it with `tar -xzf agent-team.tar.gz` and follow the same steps. It is **not** GitHub's auto-generated `Source code (tar.gz)` snapshot. At build time both archives are extracted and content-checked independently, and each gets its own standalone MCP handshake; all four files are written only after both pass, any validation or handshake failure produces no files, and existing output files are never overwritten.
+`agent-team.tar.gz` and `agent-team-v1.3.0.zip` are two archives of the **same payload**: after extraction they contain the same file set and identical per-file bytes. The tar.gz is for marketplaces that require a `.tar.gz` asset (ZIP remains the preferred manual install); extract it with `tar -xzf agent-team.tar.gz` and follow the same steps. It is **not** GitHub's auto-generated `Source code (tar.gz)` snapshot. At build time both archives are extracted and content-checked independently, and each gets its own standalone MCP handshake; all four files are written only after both pass, any validation or handshake failure produces no files, and existing output files are never overwritten.
 
 > [!NOTE]
 > Both the prebuilt ZIP and tar.gz include the complete `dist/`. **Do not** run `npm ci`, `npm run build`, or `npm test` in the extracted directory: it has no `mcp-server/src`, tests, `node_modules`, or build dependencies, and is not a source checkout. Do not replace `dist/ui/task-board.html` on its own.
@@ -195,7 +195,7 @@ For day-to-day use, the example and settings above are enough. Expand below when
 | Symptom | What to do first |
 | --- | --- |
 | Tools or pages unchanged after an update | Restart MCP and start a new conversation. Only four task tools stay loaded at all times: `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`; the rest load on demand. |
-| Right-side Aux Pane missing | The MCP App provides this entry, not the `team-wake` Sidecar. Confirm you are using the 1.2.0 package, then restart MCP and start a new conversation. |
+| Right-side Aux Pane missing | The MCP App provides this entry, not the `team-wake` Sidecar. Confirm you are using the 1.3.0 package, then restart MCP and start a new conversation. |
 | Member paused or interrupted | Check `prompt_usage`, `usage`, and `budget.exhausted` via `team_external_status`; adding turns cannot clear token, cost, verification, or review blocks; add `continue_tokens` / `continue_cost_usd` only with authorization. |
 | Automatic compaction failed | `compaction_failed` is not turn exhaustion; retry with `retry_compaction: true` + `continue_turns` as described above. |
 | Automatic wakeup unavailable | If `team_external_wait` reports `wake_inactive_reason: lead_not_bound` on a persistent board, have the Lead bind its current conversation with `team_native_bind`. The same Lead session can rebind from one board to another. End your turn to wait for wakeup only when the consumer is healthy, the Lead is bound to this board, and alerts/gaps are handled with only waiting left; otherwise use `team_external_wait` and do not poll. |

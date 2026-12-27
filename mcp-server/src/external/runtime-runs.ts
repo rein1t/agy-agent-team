@@ -359,7 +359,7 @@ export class RuntimeRuns {
     const agent = record.agent;
     if (agent === null || record.killed) return;
     this.beginRunEpoch(record);
-    record.turnEffort = effort ?? record.defaultEffort;
+    record.turnEffort = effort ?? record.switchedEffort ?? record.defaultEffort;
     record.relayCount = 0;
     this.deps.metering.resetPromptWindow(record);
     record.status = "running";

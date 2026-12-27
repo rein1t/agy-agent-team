@@ -19,7 +19,8 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { memberContinuationEvidenceOf, promptTurnBudgetOf, type MemberContinuationEvidence, type MemberPromptTurnBudget } from "./external/member-capabilities.js";
+import type { ReasoningEffort } from "./external/config.js";
+import { memberContinuationEvidenceOf, promptTurnBudgetOf, promptUsageBudgetOf, reasoningEffortOf, type MemberContinuationEvidence, type MemberPromptTurnBudget, type MemberPromptUsageBudget } from "./external/member-capabilities.js";
 import { TeamError } from "./types.js";
 import { uiI18n, type UiI18nDescriptor } from "./ui/display-helpers.js";
 
@@ -64,8 +65,10 @@ export interface RuntimeControlDescriptor {
 export interface RuntimeControlBudgetView {
   readonly exhausted?: readonly string[];
   readonly can_continue?: boolean;
+  readonly grant_blocked?: true;
 }
-export interface RuntimeControlMemberView extends MemberPromptTurnBudget, Readonly<MemberContinuationEvidence> {
+export interface RuntimeControlMemberView extends MemberPromptTurnBudget, MemberPromptUsageBudget, Readonly<MemberContinuationEvidence> {
+  readonly reasoning_effort?: ReasoningEffort;
   readonly member_id: string;
   readonly status: string;
   readonly model_alias?: string;
@@ -368,10 +371,12 @@ function budgetViewOf(value: unknown): RuntimeControlBudgetView | undefined {
     if (typeof entry === "string" && BUDGET_DIMENSIONS.has(entry)) exhausted.push(entry);
   }
   const canContinue = typeof record.can_continue === "boolean" ? record.can_continue : undefined;
-  if (exhausted.length === 0 && canContinue === undefined) return undefined;
+  const grantBlocked = record.grant_blocked === true;
+  if (exhausted.length === 0 && canContinue === undefined && !grantBlocked) return undefined;
   return {
     ...(exhausted.length === 0 ? {} : { exhausted }),
     ...(canContinue === undefined ? {} : { can_continue: canContinue }),
+    ...(grantBlocked ? { grant_blocked: true } : {}),
   };
 }
 
@@ -387,6 +392,7 @@ function memberViewOf(value: unknown): RuntimeControlMemberView | undefined {
   const continueIncrement = optionalInteger(record?.continue_turn_increment);
   const readOnly = typeof record?.read_only === "boolean" ? record.read_only : undefined;
   const budget = budgetViewOf(record?.budget);
+  const effort = reasoningEffortOf(record?.reasoning_effort);
   return {
     member_id: memberId,
     status,
@@ -394,6 +400,11 @@ function memberViewOf(value: unknown): RuntimeControlMemberView | undefined {
     ...(createdAt === undefined ? {} : { created_at: createdAt }),
     ...memberContinuationEvidenceOf(record),
     ...promptTurnBudgetOf({ turns_used: record?.turns_used, max_turns: record?.max_turns }),
+    ...promptUsageBudgetOf({
+      prompt_tokens_used: record?.prompt_tokens_used, prompt_tokens_limit: record?.prompt_tokens_limit,
+      prompt_cost_used: record?.prompt_cost_used, prompt_cost_limit: record?.prompt_cost_limit,
+    }),
+    ...(effort === undefined ? {} : { reasoning_effort: effort }),
     ...(blockReason === undefined ? {} : { block_reason: blockReason }),
     ...(continueIncrement === undefined ? {} : { continue_turn_increment: continueIncrement }),
     ...(readOnly === undefined ? {} : { read_only: readOnly }),

@@ -6,7 +6,7 @@ import { uiI18n } from '../ui/display-helpers.js';
 import { z } from 'zod/v4';
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
-import { MAX_MODEL_ALIAS_LENGTH, WORKSPACE_TOOL_NAMES } from '../external/config.js';
+import { MAX_MODEL_ALIAS_LENGTH, TURN_REASONING_EFFORTS, WORKSPACE_TOOL_NAMES } from '../external/config.js';
 import { REDACTED, type Redactor } from '../external/redaction-shapes.js';
 import type { WorktreeCheckResult, WorktreeMergeResult, WorktreeTaskBinding } from '../worktree-merge.js';
 import { deferTool, externalMemberId, validateExternal } from './shared.js';
@@ -41,6 +41,7 @@ const uiMemberSwitchModelArgs = z.strictObject({
   member_id: externalMemberId,
   expected_created_at: z.int().positive().optional(),
   model_alias: z.string().min(1).max(MAX_MODEL_ALIAS_LENGTH),
+  reasoning_effort: z.enum(TURN_REASONING_EFFORTS).optional(),
 });
 const uiWorktreeCheckArgs = z.strictObject({
   member_id: externalMemberId.optional(),
@@ -339,7 +340,8 @@ export function registerUiControls(context: ToolContext, requireView: (token: st
         const runtime = await context.currentRuntime;
         assertActive(signal);
         if (args.expected_created_at !== undefined) runtime.assertMemberGeneration(board, args.member_id, args.expected_created_at);
-        const result = await runtime.switchModel(board, args.member_id, args.model_alias);
+        const result = await runtime.switchModel(board, args.member_id, args.model_alias,
+          args.reasoning_effort === undefined ? undefined : { reasoningEffort: args.reasoning_effort });
         return { body: { ...result } };
       }
       case 'team_ui_member_action': {

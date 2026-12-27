@@ -6,6 +6,7 @@ import { ErrorCode, McpError, type CallToolResult, type Tool } from '@modelconte
 import { z } from 'zod/v4';
 import { APPROVAL_MODES } from '../approval.js';
 import { decideUiPlan, readApproval, reviewUiTask, saveApproval, uiPlanDecideArgs, uiTaskReviewArgs } from '../approval-actions.js';
+import { generateBoardSummary, type BoardSummaryLiveMember } from '../board-summary.js';
 import { archiveBoard, isBoardArchived, isTempWorkspacePath, pickPreferredBoard, readActiveWorkspace, recentBoards, rememberActiveWorkspace, rememberBoard, sameWorkspace, scanWorkspaceBoards, type AvailableBoard } from '../ui/board-recovery.js';
 import type { TaskBoard } from '../task-board.js';
 import { normalizeBoardId, TeamError } from '../types.js';
@@ -47,6 +48,7 @@ const planDetailPage = z.strictObject({ revision: z.number().int().positive(), o
 const snapshotPages = { task_list: taskListPage, plan_detail: planDetailPage };
 const snapshotConditional = { since_version: z.string().min(1).max(128).optional() };
 const uiSnapshotArgs = z.union([uiBoundArgs.extend({ ...snapshotPages, ...snapshotConditional }), uiOpenArgs.extend(snapshotConditional)]);
+const uiBoardSummaryArgs = uiBoundArgs.extend({ format: z.enum(['handover', 'pr']).optional(), locale: z.enum(['zh-CN', 'en']).optional() });
 const uiBootstrapArgs = z.strictObject({
   view_token: opaqueViewToken.optional(),
   conversation_id: z.string().max(64).optional(),
@@ -159,6 +161,7 @@ export const uiTools: Tool[] = [
   }),
   appTool('team_ui_get_snapshot', 'Board snapshot: CLI uses workspace/board, app uses view token and may send its last snapshot version.',
      z.strictObject({ ...boardFields, view_token: opaqueViewToken.optional(), ...snapshotPages, ...snapshotConditional }), true),
+  appTool('team_ui_board_summary', 'Read a redacted Markdown handover or PR summary of the bound board.', uiBoardSummaryArgs, true),
   appTool('team_ui_bootstrap', 'Discover boards and restore the app view.', uiBootstrapArgs, true),
   appTool('team_ui_select_board', 'Select an available board and issue a view token.', uiSelectBoardArgs),
   appTool('team_ui_approval_get', 'Read effective and saved approval modes.', uiBoundArgs, true),
@@ -878,6 +881,22 @@ export function registerUiTools(context: ToolContext) {
         const board = requireView(view_token);
         assertActive(signal);
         return uiResult(await reviewUiTask(board, args, { env: context.providerEnv }));
+      }
+      case 'team_ui_board_summary': {
+        const args = validateExternal(uiBoardSummaryArgs, rawArgs);
+        const board = requireView(args.view_token);
+        assertActive(signal);
+        const redact = uiTextRedactor(await context.verifyRedactorFor(board.workspaceRoot));
+        let liveMembers: readonly BoardSummaryLiveMember[] | undefined;
+        if (context.currentRuntime !== undefined) {
+          try {
+            const runtime = await context.currentRuntime;
+            const live = await runtime.status(board);
+            if ('members' in live) liveMembers = live.members;
+          } catch { /* Stay read-only if live evidence is unavailable. */ }
+        }
+        const summary = await generateBoardSummary(board, { format: args.format, locale: args.locale, redact, liveMembers });
+        return uiResult({ ...summary });
       }
       case 'team_ui_get_snapshot': {
         const args = validateExternal(uiSnapshotArgs, rawArgs);

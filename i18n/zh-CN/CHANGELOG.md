@@ -4,6 +4,22 @@
 
 本文件记录 Agent Team 的重要变化，风格参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 1.3.0
+
+以下为 1.3.0 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。
+
+### 新增
+
+- **确定性看板交付摘要（`team_board_summary` 和 `team_ui_board_summary`）**：支持以简体中文或英文生成 `handover` 或 `pr` 格式的 Markdown，不消耗 LLM token，也不推测模型或费用。只读获取看板数据，不写入或初始化看板。先脱敏，再按 UTF-8 字节数截断文本且不拆分代理对；隐藏工作区路径及其他绝对路径，转义表格单元格，输出上限为 64 KiB。按 `member_id` 匹配实时 `reasoning_effort`；当存在活动记录时，其 `created_at` 代次也须一致。看板顶栏的导出菜单支持复制到剪贴板，无法复制时显示只读 `<textarea>` 供手动复制。MCP 服务器提供 61 个工具，其中 45 个仅供 App 使用。
+- **看板多条件筛选与 `blocked_by` 依赖链高亮**：纯前端关键词搜索覆盖 `id`、`subject`、`owner`、`write_scopes` 和 `artifact_paths`，可用清除按钮或 `Esc` 清空。与仅淡化非焦点任务的聚光灯（`.is-dimmed`）不同，负责人下拉框还会隐藏不匹配的任务并同步聚焦状态。关注及复核筛选涵盖 `blocked`、`in_review`、`changes_requested` 和 `interrupted`。看板显示匹配数量和无匹配结果的提示，并在切换会话或看板时重置搜索、负责人与关注筛选。悬停、聚焦或选中任务时，遍历上下游依赖并避免因环重复访问，仅通过 `data-dep-*` 属性高亮，不重建 DOM 或重新计算 FLIP 布局。等待徽标提示尚未满足的依赖，另可显示被筛选条件隐藏的依赖任务。
+- **统计弹窗的成员明细**：按已知费用、费用、总 token 数和成员 ID 排序展示各成员的 token 用量、费用和提示缓存命中率。折叠时显示前 6 条，展开后显示其余条目；可用键盘聚焦并跳转到成员详情。快照未变时不重写 DOM。
+
+### 改进
+
+- **外部成员就地增额与 `reasoning_effort` 切换**：保留 `can_continue` 仅用于轮次续跑的兼容语义；运行时投影、跨进程运行时控制和浏览器快照读取新增安全的提示窗口用量与限额计数、预算续跑资格证据（派生 `can_continue_budget`）以及 `reasoning_effort`。成员详情提供显式的 token 或费用增额表单，要求传入 `expected_created_at`，并拒绝 `unmeasurable` 费用窗口。`team_ui_member_switch_model` / `switchModel` 支持可选的 `reasoning_effort`（`off`、`low`、`medium`、`high`、`xhigh` 或 `max`）。同模型档位可就地切换，但仍受流式输出和溢出锁的约束；切换到不同模型时，若未指定档位，则恢复目标模型的默认档位。
+- **双语文案、CSS 体积预算与 CI 运行时**：验证通过的简体中文和英文文案共有 1,556 个本地化键。`liquid-glass.css` 保持在 40 KiB 预算内，保留无障碍回退样式。GitHub Actions 工作流（`ci.yml` 和 `release.yml`）升级到原生运行于 Node.js 24 的 action 版本：`checkout@v7`、`setup-node@v7`、`setup-python@v7`、`upload-artifact@v7` 和 `download-artifact@v8`。
+- **发布元数据**：将版本声明统一为 `1.3.0`。
+
 ## 1.2.0
 
 以下为 1.2.0 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。

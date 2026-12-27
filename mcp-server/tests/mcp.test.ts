@@ -20,7 +20,7 @@ import { createToolContext } from '../src/tools/context.js';
 import { registerUiTools } from '../src/tools/ui-tools.js';
 import * as recovery from '../src/ui/board-recovery.js';
 
-const toolNames = ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update'] as const;
+const toolNames = ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update', 'team_board_summary'] as const;
 const externalToolNames = ['team_external_kill', 'team_external_list_models', 'team_external_message', 'team_external_spawn', 'team_external_status', 'team_external_wait'] as const;
 const managementToolNames = ['team_plan_propose', 'team_plan_get', 'team_plan_decide', 'team_native_bind'] as const;
 const connectionTools = [
@@ -35,7 +35,7 @@ const avatarTools = [
 ] as const;
 const uiToolNames = [
   ...connectionTools, ...avatarTools,
-  'team_ui_open', 'team_ui_get_snapshot', 'team_ui_member_action', 'team_ui_member_transcript',
+  'team_ui_open', 'team_ui_get_snapshot', 'team_ui_board_summary', 'team_ui_member_action', 'team_ui_member_transcript',
   'team_ui_bootstrap', 'team_ui_select_board', 'team_ui_approval_get', 'team_ui_approval_save',
   'team_ui_plan_decide', 'team_ui_task_review',
   'team_ui_sidecar_enable', 'team_ui_task_diff',
@@ -295,13 +295,13 @@ describe('Antigravity stdio MCP task board', () => {
   it('exposes all board, management and view tools and returns compact JSON', async () => {
     const { workspace } = await newSession();
     const client = await connect();
-    expect(client.getServerVersion()).toMatchObject({ name: 'agent-team-task-board', version: '1.2.0' });
+    expect(client.getServerVersion()).toMatchObject({ name: 'agent-team-task-board', version: '1.3.0' });
     const { tools } = await client.listTools();
     const config = JSON.parse(await readFile(new URL('../../mcp_config.json', import.meta.url), 'utf8'));
     expect(tools.map(({ name }) => name).sort()).toEqual(Object.keys(config.mcpServers['task-board'].tools).sort());
     expect(tools.map(({ name }) => name).sort()).toEqual([...externalToolNames, ...toolNames, ...managementToolNames, ...uiToolNames].sort());
-    expect(tools).toHaveLength(59);
-    expect(tools.filter((tool) => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.join(',') === 'app')).toHaveLength(44);
+    expect(tools).toHaveLength(61);
+    expect(tools.filter((tool) => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.join(',') === 'app')).toHaveLength(45);
     expect(tools.find((tool) => tool.name === 'team_plan_decide')?.inputSchema.properties).not.toHaveProperty('confirmed_by_user');
     for (const name of ['team_ui_plan_decide', 'team_ui_task_review']) {
       const tool = tools.find((candidate) => candidate.name === name);
@@ -318,7 +318,7 @@ describe('Antigravity stdio MCP task board', () => {
         ...connectionTools, ...avatarTools,
         'team_ui_member_action', 'team_ui_member_transcript', 'team_ui_bootstrap',
         'team_ui_approval_get', 'team_ui_approval_save',
-        'team_ui_plan_decide', 'team_ui_task_review',
+        'team_ui_plan_decide', 'team_ui_task_review', 'team_ui_board_summary',
         'team_ui_sidecar_enable', 'team_ui_task_diff',
         'team_ui_task_reassign_retry', 'team_ui_member_switch_model',
         'team_ui_board_archive', 'team_ui_boards_cleanup',

@@ -4,6 +4,22 @@
 
 This file records notable changes to Agent Team, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.3.0
+
+These are the changes in 1.3.0. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
+
+### Added
+
+- **Deterministic board delivery summary (`team_board_summary` and `team_ui_board_summary`)**: Generates Markdown in `handover` or `pr` format, in Simplified Chinese or English, without using LLM tokens or guessing model or cost data. Reads the board without writing to or initializing it. Redacts data before surrogate-safe UTF-8 truncation, scrubs workspace and absolute paths, escapes table cells, and caps output at 64 KiB. Matches live `reasoning_effort` by `member_id`; when an activity record exists, its `created_at` generation must also match. The board header export menu copies the summary to the clipboard or shows it in a read-only `<textarea>` for manual copying. The MCP server exposes 61 tools (45 app-only).
+- **Board filters and `blocked_by` dependency highlights**: Client-side search matches `id`, `subject`, `owner`, `write_scopes`, and `artifact_paths`; clear it with the clear button or `Esc`. Unlike Spotlight member focus (`.is-dimmed`) alone, the assignee dropdown also hides non-matching tasks while syncing focus. An attention and review filter covers `blocked`, `in_review`, `changes_requested`, and `interrupted`. The board shows a match count and an empty state, and resets search, assignee, and attention filters on session or board changes. Hovering over, focusing, or selecting a task highlights its upstream and downstream dependencies with cycle-safe traversal and `data-dep-*` attributes, without rebuilding the DOM or recalculating FLIP layout. Waiting badges identify unmet dependencies, and a reveal action shows dependencies hidden by filters.
+- **Per-member stats breakdown**: The stats popover shows per-member token usage, cost, and prompt-cache hit rate ranked by known cost, cost, total tokens, and member ID. It shows the first six rows when collapsed, expands to show the rest, and provides keyboard-accessible links to member details. Unchanged snapshots leave the DOM intact.
+
+### Changed
+
+- **In-place external member budget grants and `reasoning_effort` switching**: `can_continue` retains its turn-only meaning. Runtime projections, cross-process runtime controls, and the browser snapshot reader now carry safe prompt-window usage and limit counters, budget eligibility evidence (deriving `can_continue_budget`), and `reasoning_effort`. Member details offer an explicit token or cost top-up form that requires `expected_created_at` and refuses `unmeasurable` cost windows. Model switching via `team_ui_member_switch_model` / `switchModel` accepts optional `reasoning_effort` (`off`, `low`, `medium`, `high`, `xhigh`, or `max`). Same-model changes apply in place subject to streaming and overflow locks. Switching to another model without specifying an effort restores that model's default.
+- **Bilingual UI copy, CSS budget, and CI runtime**: Verified 1,556 locale keys for English and Simplified Chinese. `liquid-glass.css` stays within its 40 KiB budget and retains accessibility fallbacks. GitHub Actions workflows (`ci.yml` and `release.yml`) use action versions that run natively on Node.js 24: `checkout@v7`, `setup-node@v7`, `setup-python@v7`, `upload-artifact@v7`, and `download-artifact@v8`.
+- **Release metadata**: Synchronized version declarations to `1.3.0`.
+
 ## 1.2.0
 
 These are the changes in 1.2.0. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.

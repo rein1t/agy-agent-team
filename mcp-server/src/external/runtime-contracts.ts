@@ -163,7 +163,11 @@ export interface RecoverReviewResult {
   pending_reviews: string[];
 }
 
-/** Result of switchModel: the member kept its transcript and only its provider changed. */
+export interface SwitchModelOptions {
+  readonly reasoningEffort?: TurnReasoningEffort;
+}
+
+/** Result of switching a member’s model or reasoning effort without replacing its transcript. */
 export interface SwitchModelResult {
   member_id: string;
   previous_model_alias: string;
@@ -174,6 +178,8 @@ export interface SwitchModelResult {
   max_turns: number;
   /** Effective default reasoning effort after the switch. */
   default_effort: ReasoningEffort;
+  previous_reasoning_effort?: ReasoningEffort;
+  reasoning_effort?: ReasoningEffort;
 }
 
 /** Arguments accepted by retryTaskWithModel. */

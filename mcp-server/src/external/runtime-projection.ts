@@ -8,8 +8,9 @@ import {
   type ActivityState,
 } from "../activity.js";
 import type { RuntimePolicy } from "../runtime-policy.js";
-import type { ExternalProtocol, Redactor, WorkspaceToolName } from "./config.js";
+import type { ExternalProtocol, ReasoningEffort, Redactor, WorkspaceToolName } from "./config.js";
 import type { ExecutionSnapshot, ExecutionStatus } from "./execution-registry.js";
+import { promptUsageBudgetOf, reasoningEffortOf, type MemberPromptUsageBudget } from "./member-capabilities.js";
 import {
   budgetBlockerHint,
   budgetBreakdown,
@@ -28,9 +29,10 @@ const MAX_PATH_LENGTH = 4096;
 export type ExternalMemberStatus = "running" | "idle" | "blocked" | "interrupted" | "failed" | "killed";
 
 /** Credential-free snapshot of one member. */
-export interface MemberSnapshot {
+export interface MemberSnapshot extends MemberPromptUsageBudget {
   member_id: string;
   model_alias: string;
+  readonly reasoning_effort?: ReasoningEffort;
   protocol: ExternalProtocol;
   workspace_path: string;
   workspace_mode: "inherit" | "worktree";
@@ -106,6 +108,7 @@ export interface MemberListSnapshot {
 interface ProjectionSource {
   memberId: string;
   modelAlias: string;
+  turnEffort?: ReasoningEffort;
   protocol: ExternalProtocol;
   workspacePath: string;
   workspaceMode: "inherit" | "worktree";
@@ -162,9 +165,12 @@ export function statusOf(record: ProjectionSource): ExternalMemberStatus {
 }
 
 export function memberSnapshot(record: ProjectionSource): MemberSnapshot {
+  const budget = budgetSnapshotOf(record);
+  const effort = reasoningEffortOf(record.turnEffort);
   const snapshot: MemberSnapshot = {
     member_id: record.memberId,
     model_alias: record.modelAlias,
+    ...(effort === undefined ? {} : { reasoning_effort: effort }),
     protocol: record.protocol,
     workspace_path: publicWorkspacePath(record.workspacePath, record.redact),
     workspace_mode: record.workspaceMode,
@@ -174,7 +180,8 @@ export function memberSnapshot(record: ProjectionSource): MemberSnapshot {
     usage: usageSnapshot(record.usage),
     created_at: record.createdAt,
     prompt_usage: usageSnapshot(record.promptUsage),
-    budget: budgetSnapshotOf(record),
+    budget,
+    ...promptUsageBudgetOf({ budget }),
     cost_estimable: costEstimable(record),
   };
   if (record.lastSummary !== null) snapshot.last_summary = record.lastSummary;

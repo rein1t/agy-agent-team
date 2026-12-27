@@ -12,7 +12,7 @@ import type {
   ContinueMemberOptions, ExternalMemberStatus, ExternalRuntimeOptions, KillResult, MemberListSnapshot, MemberNotice,
   MemberSnapshot, MessageMemberArgs, MessageResult, RecoverInterruptedResult, RecoverReviewResult,
   ResumeInterruptedMemberArgs, ResumeMemberResult, RetryTaskWithModelArgs, RetryTaskWithModelResult, SpawnMemberArgs,
-  SpawnResult, SwitchModelResult, UsageSnapshot, WaitMembersArgs, WaitMembersResult, WakeDispatchFailure,
+  SpawnResult, SwitchModelOptions, SwitchModelResult, UsageSnapshot, WaitMembersArgs, WaitMembersResult, WakeDispatchFailure,
 } from '../src/external/runtime.js';
 import type { TranscriptPage } from '../src/external/transcripts.js';
 import { TaskBoard } from '../src/task-board.js';
@@ -109,6 +109,7 @@ type PublicTypes = [
   Assert<ShapeEqual<ResumeMemberResult, SpawnResult & { resumed_tasks: string[]; resumed_messages: number }>>,
   Assert<ShapeEqual<RecoverInterruptedResult, { recovered: string[] }>>,
   Assert<ShapeEqual<RecoverReviewResult, { redispatched: string[]; pending_reviews: string[] }>>,
+  Assert<ShapeEqual<SwitchModelOptions, Readonly<{ reasoningEffort?: TurnReasoningEffort }>>>,
   Assert<ShapeEqual<SwitchModelResult, {
     member_id: string;
     previous_model_alias: string;
@@ -117,6 +118,8 @@ type PublicTypes = [
     status: ExternalMemberStatus;
     max_turns: number;
     default_effort: ReasoningEffort;
+    previous_reasoning_effort?: ReasoningEffort;
+    reasoning_effort?: ReasoningEffort;
   }>>,
   Assert<ShapeEqual<RetryTaskWithModelArgs, Readonly<{
     taskId: string;
@@ -149,6 +152,11 @@ type PublicTypes = [
   Assert<Equal<ExternalMemberStatus, 'running' | 'idle' | 'blocked' | 'interrupted' | 'failed' | 'killed'>>,
   Assert<ShapeEqual<MemberListSnapshot, { members: MemberSnapshot[] }>>,
   Assert<ShapeEqual<MemberSnapshot, {
+    readonly reasoning_effort?: ReasoningEffort;
+    readonly prompt_tokens_used?: number;
+    readonly prompt_tokens_limit?: number;
+    readonly prompt_cost_used?: number;
+    readonly prompt_cost_limit?: number;
     member_id: string;
     model_alias: string;
     protocol: ExternalProtocol;
@@ -204,7 +212,7 @@ type PublicMethods = Assert<ShapeEqual<ExternalRuntime, {
   kill(board: TaskBoard, memberId: string): Promise<KillResult>;
   activeWorktreePaths(workspaceRoot: string): string[];
   activeBoardIdsForWorkspace(workspaceRoot: string): Set<string>;
-  switchModel(board: TaskBoard, memberId: string, newModelAlias: string): Promise<SwitchModelResult>;
+  switchModel(board: TaskBoard, memberId: string, newModelAlias: string, options?: SwitchModelOptions): Promise<SwitchModelResult>;
   retryTaskWithModel(board: TaskBoard, args: RetryTaskWithModelArgs, signal?: AbortSignal): Promise<RetryTaskWithModelResult>;
   close(): Promise<void>;
   getWorktreePath(board: TaskBoard, memberId: string): string | null;

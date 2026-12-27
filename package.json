@@ -1,6 +1,6 @@
 {
   "name": "antigravity-agent-team",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "Google Antigravity plugin with a shared task board, native teammates, and multi-provider external model members.",

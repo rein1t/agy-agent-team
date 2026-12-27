@@ -6,13 +6,13 @@ description: >-
   approval, dependencies, scoped edits and evidence-based handoffs.
 ---
 
-# Agent Team Protocol (v1.2.0)
+# Agent Team Protocol (v1.3.0)
 
 ## Identity and tools
 
 Use the actual absolute Antigravity `workspace_root` (not the plugin folder), a stable `board_id` (default `default`) and one `caller` per member. Only the Lead can be `caller_role: "lead"`. Reuse the same board across turns and restarts. If unsure, ask; never guess or create a replacement board.
 
-The `task-board` MCP server has four eager tools: `team_task_list`, `team_task_get`, `team_task_create`, `team_task_update`. Use exact host-declared names. For lazy tools (`team_plan_*`, `team_external_*`, `team_native_bind`, `team_ui_open`, etc.), check the active server name, read `<app-data-dir>/mcp/<serverName>/<toolName>.json` and use `call_mcp_tool`. Never add MCP names to native subagent allowlists.
+The `task-board` MCP server has four eager tools: `team_task_list`, `team_task_get`, `team_task_create`, `team_task_update`. Use exact host-declared names. For lazy tools (`team_plan_*`, `team_board_summary`, `team_external_*`, `team_native_bind`, `team_ui_open`, etc.), check the active server name, read `<app-data-dir>/mcp/<serverName>/<toolName>.json` and use `call_mcp_tool`. Never add MCP names to native subagent allowlists.
 
 ## Plan-before-execution approval
 
