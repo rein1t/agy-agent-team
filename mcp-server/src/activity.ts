@@ -12,6 +12,7 @@
  * contents, transcripts and raw error text are never written here.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { EXTERNAL_PROTOCOLS as PROTOCOLS } from "./external/protocols.js";
 import * as nodeFs from "node:fs";
 import * as nodeFsp from "node:fs/promises";
 import * as path from "node:path";
@@ -66,13 +67,6 @@ const UUID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/u;
 const MEMBER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const NATIVE_MEMBER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
-const PROTOCOLS: readonly ExternalProtocol[] = [
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-  "codex-cli",
-];
 const ACTIVITY_STATE_SET: ReadonlySet<string> = new Set<ActivityState>([
   "idle",
   "thinking",

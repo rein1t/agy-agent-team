@@ -17,6 +17,7 @@ import {
   type ActivityReadObservation,
 } from "../activity.js";
 import { MAX_MODEL_ALIAS_LENGTH, loadModelRegistry } from "../external/config.js";
+import { EXTERNAL_PROTOCOLS } from "../external/protocols.js";
 import { conservativeRedact, type Redactor, type RedactionRuleObserver } from "../external/redaction-shapes.js";
 import { activeReviewTaskIds } from "../review-execution.js";
 import { createWebRedactor } from "../external/web-config.js";
@@ -100,14 +101,6 @@ const BUDGET_REASON_PATTERN = /budget_limit_reached/iu;
 const BINDINGS_FILE_FLAGS =
   constants.O_RDONLY
   | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
-
-const EXTERNAL_PROTOCOLS = [
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-  "codex-cli",
-];
 
 interface PlanSummary {
   status: PlanStatus;

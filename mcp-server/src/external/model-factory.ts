@@ -73,7 +73,9 @@ import {
   type ReasoningEffort,
 } from "./config.js";
 import { isLoopbackHost } from "./configured-json.js";
-import { createCodexStreamFn } from "./codex-cli-adapter.js";
+import { getCliAdapter } from "./cli/registry.js";
+import { isCliProtocol, type CliProtocol } from "./cli/protocol-metadata.js";
+import { EXTERNAL_PROTOCOLS as PROTOCOLS } from "./protocols.js";
 import { TeamError } from "../types.js";
 
 /**
@@ -128,13 +130,6 @@ const PRICING_FIELDS: ReadonlySet<string> = new Set(["input", "output", "cacheRe
 const CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/u;
 const UNSAFE_LABEL = /^[^\u0000-\u001F\u007F]{1,64}$/u;
 
-const PROTOCOLS: readonly ExternalProtocol[] = Object.freeze([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-  "codex-cli",
-]);
 const PROTOCOL_SET: ReadonlySet<string> = new Set(PROTOCOLS);
 
 const REASONING_EFFORTS: readonly ReasoningEffort[] = Object.freeze([
@@ -162,7 +157,7 @@ interface ExternalAdapter {
   ): AssistantMessageEventStream;
 }
 
-type HttpProtocol = Exclude<ExternalProtocol, "codex-cli">;
+type HttpProtocol = Exclude<ExternalProtocol, CliProtocol>;
 const loadAdapters: Readonly<Record<HttpProtocol, () => Promise<ExternalAdapter>>> = {
   "openai-completions": () => import("@earendil-works/pi-ai/api/openai-completions"),
   "openai-responses": () => import("@earendil-works/pi-ai/api/openai-responses"),
@@ -443,7 +438,7 @@ function buildModel(config: ResolvedConfig): Model<Api> {
     baseUrl: config.baseUrl,
     input: ["text"],
     cost:
-      config.protocol === "codex-cli" || config.pricing === undefined
+      isCliProtocol(config.protocol) || config.pricing === undefined
         ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
         : {
             input: config.pricing.input,
@@ -451,7 +446,7 @@ function buildModel(config: ResolvedConfig): Model<Api> {
             cacheRead: config.pricing.cacheRead,
             cacheWrite: config.pricing.cacheWrite,
           },
-    reasoning: config.reasoning !== undefined,
+    reasoning: config.reasoning !== undefined && (getCliAdapter(config.protocol)?.supportsEffort ?? true),
     contextWindow: config.contextWindow,
     maxTokens: config.maxTokens,
   };
@@ -600,14 +595,15 @@ export function createExternalModel(config: ExternalModelConfig, apiKey: string)
   const resolved = readConfig(config);
   const endpoint = new URL(resolved.baseUrl);
   const keyless = apiKey === "" && isLoopbackHost(endpoint.hostname);
-  if (resolved.protocol === "codex-cli" && !keyless) {
-    throw configError(resolved.alias, "protocol", "codex-cli requires a keyless loopback endpoint");
+  const cli = getCliAdapter(resolved.protocol);
+  if (cli?.credentialMode === "loopback_no_key" && !keyless) {
+    throw configError(resolved.alias, "protocol", `${cli.protocol} requires a keyless loopback endpoint`);
   }
   const boundApiKey = keyless ? KEYLESS_SDK_MARKER : readApiKey(apiKey, resolved.alias);
   const model = buildModel(resolved);
   const protocol = resolved.protocol;
-  if (protocol === "codex-cli") {
-    return { model, streamFn: createCodexStreamFn(model, {
+  if (isCliProtocol(protocol)) {
+    return { model, streamFn: getCliAdapter(protocol).createStreamFn(model, {
       cwd: process.cwd(), env: process.env, name: config.alias, reasoningEffort: resolved.reasoning,
     }) };
   }

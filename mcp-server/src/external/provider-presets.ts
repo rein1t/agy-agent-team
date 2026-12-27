@@ -20,11 +20,13 @@ import { VERCEL_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/vercel
 import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import type { ReasoningEffort } from "./config.js";
+import { cliFallbackModels, cliPresetDefinitions } from "./cli/protocol-metadata.js";
+import type { ProviderProtocol } from "./protocols.js";
 
 import { uiI18n, type UiI18nDescriptor } from "../ui/display-helpers.js";
 
-export const PROVIDER_PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
-export type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number];
+export { PROVIDER_PROTOCOLS, type ProviderProtocol } from "./protocols.js";
+export { codexCliModels } from "./cli/protocol-metadata.js";
 
 export interface ProviderCatalogModel {
   id: string;
@@ -117,7 +119,7 @@ const DEFINITIONS = [
   ["openrouter", "OpenRouter", GATEWAY, COMPLETIONS, "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter"],
   ["vercel-ai-gateway", "Vercel AI Gateway", GATEWAY, COMPLETIONS, "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", "vercel-ai-gateway"],
   ["cloudflare-ai-gateway", "Cloudflare AI Gateway", GATEWAY, COMPLETIONS, "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/compat", "CLOUDFLARE_API_TOKEN", "cloudflare-ai-gateway"],
-  ["codex-cli", "Codex CLI (本地订阅)", LOCAL, "codex-cli", "http://127.0.0.1/codex-cli"],
+  ...cliPresetDefinitions.map(({ protocol, displayName, defaultBaseUrl }) => [protocol, displayName, LOCAL, protocol, defaultBaseUrl] as const),
   ["ollama", "Ollama (本地)", LOCAL, COMPLETIONS, "http://127.0.0.1:11434/v1"],
   ["lmstudio", "LM Studio (本地)", LOCAL, COMPLETIONS, "http://127.0.0.1:1234/v1"],
   ["vllm", "vLLM (本地)", LOCAL, COMPLETIONS, "http://127.0.0.1:8000/v1"],
@@ -125,13 +127,6 @@ const DEFINITIONS = [
 
 export function boundedInteger(value: unknown, max: number): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max ? value : undefined;
-}
-
-export function codexCliModels(): ProviderCatalogModel[] {
-  return ["default", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"].map((id): ProviderCatalogModel => ({
-    id, contextWindow: 200_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit ~/.codex/config.toml" } : { reasoningEffort: "high" }),
-  }));
 }
 
 function piModels(provider: PiProvider | undefined): ProviderCatalogModel[] {
@@ -184,7 +179,7 @@ let cachedPresets: ProviderPreset[] | undefined;
 export function getProviderPresets(): ProviderPreset[] {
   cachedPresets ??= DEFINITIONS.map(([id, displayName, category, protocol, baseUrl, apiKeyEnv, piProvider]) => ({
     id, displayName, category, protocol, baseUrl, apiKeyEnv,
-    models: protocol === "codex-cli" ? codexCliModels() : piModels(piProvider),
+    models: cliFallbackModels(protocol) ?? piModels(piProvider),
   }));
   return cachedPresets.map((preset) => {
     const displayNameKey = DISPLAY_NAME_KEYS[preset.id];

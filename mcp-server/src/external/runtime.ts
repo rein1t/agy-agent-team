@@ -31,6 +31,7 @@
  * through the registry redactor. The app-only transcript stores selected redacted
  * message blocks, never raw provider payloads, headers or transport metadata.
  */
+import { isCliProtocol } from "./cli/protocol-metadata.js";
 import * as path from "node:path";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { MAX_ACTIVITY_LOGS, boardLeadConversation, updateBoardActivity, type ActivityState } from "../activity.js";
@@ -333,7 +334,7 @@ export class ExternalRuntime {
   }
 
   private canReadLiveTranscript(record: MemberRecord | undefined): record is MemberRecord & { agent: Agent } {
-    if (record?.protocol === "codex-cli" || record?.transcriptDiverged === true) return false;
+    if (isCliProtocol(record?.protocol) || record?.transcriptDiverged === true) return false;
     // A context summary or a reconstructed prompt has no transcript index. Once
     // the model history diverges from the journal, use its actual stable cursors
     // even while streaming. The journal read flushes completed turns first.
