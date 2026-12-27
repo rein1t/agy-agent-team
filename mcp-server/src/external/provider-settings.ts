@@ -316,9 +316,11 @@ export async function discoverModelProvider(
   const adapter = getCliAdapter(draft.protocol);
   if (adapter) {
     const env = context.env ?? process.env;
-    if (adapter.supportsDynamicDiscovery && adapter.discoverModels) return { models: await adapter.discoverModels(env, signal) };
-    await adapter.probe(env, signal);
-    return { models: adapter.fallbackModels() };
+    const discover = adapter.supportsDynamicDiscovery ? adapter.discoverModels : undefined;
+    if (!discover) await adapter.probe(env, signal);
+    const models = discover ? await discover(env, signal) : adapter.fallbackModels();
+    cancelled();
+    return { models: catalogRows({ data: models }, "openai", hasSecret) };
   }
   try {
     const payload = await request(catalogUrl(url, draft.protocol), options);

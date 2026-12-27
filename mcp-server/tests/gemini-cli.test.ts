@@ -71,6 +71,34 @@ it("kills a stalled --version probe on its five-second timeout", async () => {
   await expect(adapter.probe({ ...process.env, [BIN]: file })).rejects.toMatchObject({ category: "timeout" });
 });
 
+it("discovers Gemini models from JSON using only the fixed catalog arguments", async () => {
+  const rows = [null, { modelId: "--bad" }, { id: "default" },
+    { modelId: "gemini-fixture-customtools", id: "ignored", displayName: "Gemini Fixture", contextLimits: { inputTokens: 1_048_576, outputTokens: 65_536 } },
+    { id: "gemini-fixture-customtools", name: "duplicate" },
+    { id: "gemini-other", name: "Other", contextLimits: { inputTokens: 1024, outputTokens: 2048 } },
+    { id: "gemini-unknown", contextLimits: { inputTokens: 20_000_000, outputTokens: -1 } }];
+  fake(`if (process.argv.slice(2).join() !== "models,-o,json" || fs.readFileSync(0, "utf8")) process.exit(1);
+    if (process.env.GEMINI_CLI_TRUST_WORKSPACE !== "true") process.exit(55);
+    console.error("Startup diagnostic"); console.log(${JSON.stringify(JSON.stringify(rows, null, 2))});`);
+  const env = { ...process.env, [BIN]: file };
+  await expect(adapter.discoverModels(env)).resolves.toEqual([
+    ...adapter.fallbackModels(), { id: "gemini-fixture-customtools", label: "Gemini Fixture", contextWindow: 1_048_576, maxTokens: 65_536 },
+    { id: "gemini-other", label: "Other", contextWindow: 1024 }, { id: "gemini-unknown" },
+  ]);
+  fake('console.log("not a JSON array");');
+  await expect(adapter.discoverModels(env)).resolves.toEqual(adapter.fallbackModels());
+});
+
+it("keeps Gemini discovery failure, timeout and cancellation diagnostics fixed", async () => {
+  const env = { ...process.env, [BIN]: file };
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "cli_unavailable" });
+  fake('console.error("private detail"); process.exit(9);');
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "cli_unavailable", message: expect.not.stringContaining("private detail") });
+  await expect(adapter.discoverModels(env, AbortSignal.abort("private detail"))).rejects.toMatchObject({ code: "TEAM_INVALID_ARGUMENT" });
+  fake("setInterval(() => {}, 1000);");
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "timeout" });
+});
+
 it("validates target, model IDs, and fallback models", async () => {
   for (const host of ["127.0.0.1", "localhost", "[::1]"]) expect(() => adapter.assertTarget(host, {})).not.toThrow();
   expect(() => adapter.assertTarget("example.test", {})).toThrow(TeamError);
@@ -79,7 +107,7 @@ it("validates target, model IDs, and fallback models", async () => {
   expect(() => adapter.assertModelId("provider/model@revision:1.2-3")).not.toThrow();
   for (const id of [null, "", "-f", "bad id", "model&command", "a".repeat(129)]) expect(() => adapter.assertModelId(id)).toThrow(TeamError);
   expect((await run({}, undefined, { ...model, id: "--unsafe" })).message.errorMessage).toContain("modelId");
-  expect(adapter.fallbackModels().map(({ id }) => id)).toEqual(["default", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"]);
+  expect(adapter.fallbackModels().map(({ id }) => id)).toEqual(["default"]);
 });
 
 it("builds exact fresh writable and resumed read-only arguments", () => {
@@ -94,7 +122,9 @@ it("builds exact fresh writable and resumed read-only arguments", () => {
 it("allowlists child environment keys", () => {
   const allowed = { [BIN]: file, PATH: root, GEMINI_API_KEY: "fixture-credential", GOOGLE_GENAI_USE_VERTEXAI: "true",
     GOOGLE_APPLICATION_CREDENTIALS: root, GOOGLE_CLOUD_PROJECT: "project", google_cloud_location: "region" };
-  expect(childEnv({ ...allowed, OPENAI_API_KEY: "unrelated-fixture", GOOGLE_CLOUDY: "not a matching prefix" })).toEqual({ ...childEnv({}), ...allowed });
+  expect(childEnv({}).GEMINI_CLI_TRUST_WORKSPACE).toBe("true");
+  expect(childEnv({ ...allowed, GEMINI_CLI_TRUST_WORKSPACE: "false", OPENAI_API_KEY: "unrelated-fixture", GOOGLE_CLOUDY: "not a matching prefix" }))
+    .toEqual({ ...childEnv({}), ...allowed, GEMINI_CLI_TRUST_WORKSPACE: "true" });
 });
 
 it("captures the session, passes the actual prompt via stdin, and normalizes deltas", async () => {

@@ -14,8 +14,8 @@ export const CLI_DEFAULT_BASE_URLS: Readonly<Record<CliProtocol, string>> = {
 };
 
 export const CLI_DISPLAY_NAMES: Readonly<Record<CliProtocol, string>> = {
-  "codex-cli": "Codex CLI (本地订阅)",
-  "agy-cli": "AGY CLI (本地订阅)",
+  "codex-cli": "Codex CLI (本地)",
+  "agy-cli": "AGY CLI (本地)",
   "gemini-cli": "Gemini CLI (本地)",
   "claude-cli": "Claude Code CLI (本地)",
   "opencode-cli": "OpenCode CLI (本地)",
@@ -33,24 +33,15 @@ export function isCliProtocol(value: unknown): value is CliProtocol {
 }
 
 export function codexCliModels() {
-  return ["default", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"].map(id => ({
-    id, contextWindow: 200_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit ~/.codex/config.toml" } : { reasoningEffort: "high" as const }),
-  }));
+  return [{ id: "default", label: "Inherit ~/.codex/config.toml", contextWindow: 200_000, maxTokens: 32_768 }];
 }
 
 export function agyCliModels() {
-  return ["default", "gemini-3-pro", "gemini-3-flash", "claude-sonnet-4-6", "claude-opus-4-6"].map(id => ({
-    id, contextWindow: id.startsWith("gemini-") ? 1_000_000 : 200_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit AGY CLI default" } : {}),
-  }));
+  return [{ id: "default", label: "Inherit AGY CLI default", contextWindow: 200_000, maxTokens: 32_768 }];
 }
 
 export function geminiCliModels() {
-  return ["default", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"].map(id => ({
-    id, contextWindow: 1_000_000, maxTokens: 32_768,
-    ...(id === "default" ? { label: "Inherit Gemini CLI default" } : {}),
-  }));
+  return [{ id: "default", label: "Inherit Gemini CLI default", contextWindow: 1_048_576, maxTokens: 65_536 }];
 }
 
 export function claudeCliModels() {
