@@ -57,7 +57,7 @@ Configure global providers in `~/.gemini/config/agent-team/models.json`. Workspa
 
 External models see prompts, tasks, messages and tool results. Workspace tools limit paths, not OS access. Use relative paths; protect state, VCS and credentials. Enable `run_command` only for trusted projects with explicit opt-in. Keep host controls and advisory Hooks on.
 
-`codex-cli` is keyless and loopback-only; its tools run outside Agent Team scope/command guards. [Codex CLI boundaries](references/hooks-and-cli.md#codex-cli-trust-boundaries)
+The six local CLI protocols (`codex-cli`, `agy-cli`, `gemini-cli`, `claude-cli`, `opencode-cli`, `dsh-cli`) are keyless and loopback-only; their tools bypass Agent Team scope/command guards. [CLI trust boundaries](references/hooks-and-cli.md#local-cli-trust-boundaries)
 
 ## Pixel avatar topology
 

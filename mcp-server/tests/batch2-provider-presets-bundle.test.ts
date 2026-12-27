@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import { getProviderPresets, type ProviderPreset } from "../src/external/provider-presets.js";
 
-// The pre-optimization preset metadata, in UI order; deliberately independent of the source definitions.
+// Independent preset metadata in UI order: legacy HTTP presets plus all local CLI presets.
 const LEGACY_PRESETS = [
   ["deepseek", "DeepSeek", "official", "openai-completions", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek"],
   ["openai", "OpenAI", "official", "openai-responses", "https://api.openai.com/v1", "OPENAI_API_KEY", "openai"],
@@ -36,6 +36,11 @@ const LEGACY_PRESETS = [
   ["vercel-ai-gateway", "Vercel AI Gateway", "gateway", "openai-completions", "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", "vercel-ai-gateway"],
   ["cloudflare-ai-gateway", "Cloudflare AI Gateway", "gateway", "openai-completions", "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/compat", "CLOUDFLARE_API_TOKEN", "cloudflare-ai-gateway"],
   ["codex-cli", "Codex CLI (本地订阅)", "local", "codex-cli", "http://127.0.0.1/codex-cli", undefined, undefined, true],
+  ["agy-cli", "AGY CLI (本地订阅)", "local", "agy-cli", "http://127.0.0.1/agy-cli", undefined, undefined, true],
+  ["gemini-cli", "Gemini CLI (本地)", "local", "gemini-cli", "http://127.0.0.1/gemini-cli", undefined, undefined, true],
+  ["claude-cli", "Claude Code CLI (本地)", "local", "claude-cli", "http://127.0.0.1/claude-cli", undefined, undefined, true],
+  ["opencode-cli", "OpenCode CLI (本地)", "local", "opencode-cli", "http://127.0.0.1/opencode-cli", undefined, undefined, true],
+  ["dsh-cli", "DeepSeek Harness CLI (本地)", "local", "dsh-cli", "http://127.0.0.1/dsh-cli", undefined, undefined, true],
   ["ollama", "Ollama (本地)", "local", "openai-completions", "http://127.0.0.1:11434/v1", undefined, undefined, true],
   ["lmstudio", "LM Studio (本地)", "local", "openai-completions", "http://127.0.0.1:1234/v1", undefined, undefined, true],
   ["vllm", "vLLM (本地)", "local", "openai-completions", "http://127.0.0.1:8000/v1", undefined, undefined, true],
@@ -48,18 +53,42 @@ function bounded(value: number, limit: number): number | undefined {
   return Number.isInteger(value) && value > 0 && value <= limit ? value : undefined;
 }
 
+function cliModels(...rows: [string, number, string?, "high"?][]) {
+  return rows.map(([id, contextWindow, label, reasoningEffort]) => ({
+    id, contextWindow, maxTokens: 32_768,
+    ...(label === undefined ? {} : { label }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  }));
+}
+
+const CLI_MODELS: Partial<Record<ProviderPreset["protocol"], ReturnType<typeof cliModels>>> = {
+  "codex-cli": cliModels(
+    ["default", 200_000, "Inherit ~/.codex/config.toml"],
+    ["gpt-6.2-sol", 200_000, undefined, "high"], ["gpt-6.3-astra", 200_000, undefined, "high"],
+    ["gpt-5.3-codex", 200_000, undefined, "high"], ["gpt-5.2-codex", 200_000, undefined, "high"],
+  ),
+  "agy-cli": cliModels(
+    ["default", 200_000, "Inherit AGY CLI default"], ["gemini-3-pro", 1_000_000], ["gemini-3-flash", 1_000_000],
+    ["claude-sonnet-4-6", 200_000], ["claude-opus-4-6", 200_000],
+  ),
+  "gemini-cli": cliModels(
+    ["default", 1_000_000, "Inherit Gemini CLI default"], ["gemini-2.5-pro", 1_000_000], ["gemini-2.5-flash", 1_000_000],
+    ["gemini-3-pro-preview", 1_000_000], ["gemini-3-flash-preview", 1_000_000],
+  ),
+  "claude-cli": cliModels(
+    ["default", 200_000, "Inherit Claude Code default"], ["sonnet", 200_000], ["opus", 200_000], ["haiku", 200_000],
+  ),
+  "opencode-cli": cliModels(["default", 200_000, "Inherit OpenCode default"]),
+  "dsh-cli": cliModels(["default", 128_000, "Inherit DSH_HOME config"]),
+};
+
 async function legacyPresets(): Promise<ProviderPreset[]> {
   const { getBuiltinModels } = await import("@earendil-works/pi-ai/providers/all");
   return LEGACY_PRESETS.map(([id, displayName, category, protocol, baseUrl, apiKeyEnv, provider, localizeName]) => ({
     id, displayName, category: CATEGORY_NAMES[category], protocol, baseUrl, apiKeyEnv,
     category_i18n: { key: `backend.providerPreset.category.${category}` },
     ...(localizeName ? { displayName_i18n: { key: `backend.providerPreset.displayName.${id}` } } : {}),
-    models: id === "codex-cli" ? [
-      { id: "default", label: "Inherit ~/.codex/config.toml", contextWindow: 200_000, maxTokens: 32_768 },
-      ...["gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"].map(id => ({
-        id, reasoningEffort: "high" as const, contextWindow: 200_000, maxTokens: 32_768,
-      })),
-    ] : provider === undefined ? [] : getBuiltinModels(provider)
+    models: CLI_MODELS[protocol] ?? (provider === undefined ? [] : getBuiltinModels(provider)
       .filter(({ id }) => id.length > 0 && id.length <= 200 && !Array.from(id).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))
       .slice(0, 64)
       .map(({ id, name, contextWindow, maxTokens, reasoning }) => {
@@ -69,7 +98,7 @@ async function legacyPresets(): Promise<ProviderPreset[]> {
           maxTokens: bounded(maxTokens, Math.min(1_000_000, context ?? 1_000_000)),
           ...(reasoning ? { reasoningEffort: "medium" } : {}),
         };
-      }),
+      })),
   }));
 }
 
@@ -87,7 +116,7 @@ const BUNDLE_ENTRIES = [
 ] as const;
 
 describe("provider presets catalog split", () => {
-  it("preserves every legacy field and model in catalog order", async () => {
+  it("preserves every preset field and fallback model in catalog order", async () => {
     expect(getProviderPresets()).toStrictEqual(await legacyPresets());
   });
 
@@ -135,10 +164,12 @@ describe("provider presets catalog split", () => {
 
   it.each(BUNDLE_ENTRIES)("ships only the used provider JSON in %s", async (entry) => {
     const result = await build({
-      absWorkingDir: repoRoot, entryPoints: [entry], bundle: true, platform: "node", target: "node22", format: "cjs",
+      absWorkingDir: repoRoot, entryPoints: [entry], bundle: true, platform: "browser", target: "es2022", format: "esm",
       write: false, metafile: true,
     });
     expect(result.outputFiles).toHaveLength(1);
+    const imports = Object.values(result.metafile.outputs).flatMap(output => output.imports);
+    expect(imports.filter(({ path }) => path.startsWith("node:"))).toEqual([]);
     const bytes = result.outputFiles[0]!.contents.length;
     const inputJsons = providerJsons(Object.keys(result.metafile.inputs));
     const emittedJsons = providerJsons(Object.values(result.metafile.outputs).flatMap(({ inputs }) =>

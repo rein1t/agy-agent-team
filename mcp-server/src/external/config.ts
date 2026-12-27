@@ -24,11 +24,10 @@
  *     serializing anything;
  *   - diagnostics name the environment variable, never a value, and echo an alias
  *     only when it is a plain alias-shaped label; arbitrary keys stay unprinted;
- *   - an environment reference is resolved lazily, so listing models still works on
- *     a machine where only some providers are configured, and no environment value
- *     is read unless an entry explicitly names it through apiKeyEnv;
- *   - a provider entry never falls back to an unrelated provider environment
- *     variable: only the variable named by that entry is consulted;
+ *   - HTTP key lookup is lazy and never falls back to an unrelated provider
+ *     environment variable, so listing models works even when keys are unset;
+ *   - redaction collects explicitly named credential bindings and only the
+ *     sensitive child environment keys of configured CLI adapters;
  *   - plain http is accepted only for a loopback host, so a credential is never sent
  *     in clear text to a remote endpoint;
  *   - the workspace file must be a regular file inside the workspace: symbolic
@@ -1082,7 +1081,7 @@ const SENSITIVE_HEADER_NAME =
 // HTAB is permitted as whitespace in a header value, unlike other controls.
 const UNSAFE_HEADER_VALUE = /[\u0000-\u0008\u000a-\u001f\u007f]/u;
 
-/** Collects credential literals and explicitly named ENV bindings from legacy provider records. */
+/** Collects credential literals and environment bindings from provider records. */
 function providerCredentials(document: unknown): { secrets: string[]; envNames: string[] } {
   if (!isPlainObject(document) || !isPlainObject(document.providers)) return { secrets: [], envNames: [] };
   const secrets = new Set<string>();
@@ -1093,6 +1092,7 @@ function providerCredentials(document: unknown): { secrets: string[]; envNames: 
     if (adapter) {
       const { baseUrl } = normalizeBaseUrl(provider.baseUrl, `${adapter.name} provider`);
       adapter.assertTarget(new URL(baseUrl).hostname, provider);
+      for (const name of adapter.sensitiveChildEnvKeys ?? []) envNames.add(name);
     }
     for (const field of PROVIDER_CREDENTIAL_FIELDS) {
       const value = provider[field];
@@ -1126,7 +1126,7 @@ export interface LoadModelRegistryOptions {
   readonly observeRules?: RedactionRuleObserver;
   /** Overrides the global config path; mainly for tests and portable setups. */
   readonly globalConfigPath?: string;
-  /** Environment used for apiKeyEnv references; defaults to process.env. */
+  /** Environment used for named credential bindings; defaults to process.env. */
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -1172,13 +1172,14 @@ export function loadModelRegistry(
   for (const entry of [...globalEntries.values(), ...workspaceEntries.values()]) {
     if (entry.apiKeyLiteral !== undefined) secrets.push(entry.apiKeyLiteral);
     if (entry.apiKeyEnv !== undefined) envNames.add(entry.apiKeyEnv);
+    for (const name of getCliAdapter(entry.config.protocol)?.sensitiveChildEnvKeys ?? []) envNames.add(name);
   }
   for (const document of [globalFile?.document, workspaceFile?.document]) {
     const provider = providerCredentials(document);
     for (const secret of provider.secrets) secrets.push(secret);
     for (const name of provider.envNames) envNames.add(name);
   }
-  // Only explicitly named environment variables are consulted, never fallbacks.
+  // Only configured credential bindings are consulted, never arbitrary child env or flags.
   for (const name of envNames) {
     const value = readEnvValue(env, name);
     if (value !== undefined && value.trim().length > 0) secrets.push(value.trim());

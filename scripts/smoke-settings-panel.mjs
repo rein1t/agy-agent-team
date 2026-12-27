@@ -116,7 +116,8 @@ await withSettingsFixture(async f => {
   await click(`${modelEditor} button[data-mode=custom]`);
   const protocol = field(modelEditor, "protocol");
   assert.deepEqual(await frame(sel => Array.from($(sel).options, o => [o.value, o.textContent]), protocol), [
-    ["openai-completions", "OpenAI Chat Completions"], ["openai-responses", "OpenAI Responses"], ["anthropic", "Anthropic Messages"], ["google", "Gemini API"], ["codex-cli", copy("backend.providerPreset.displayName.codex-cli")],
+    ["openai-completions", "OpenAI Chat Completions"], ["openai-responses", "OpenAI Responses"], ["anthropic", "Anthropic Messages"], ["google", "Gemini API"],
+    ...["codex-cli", "agy-cli", "gemini-cli", "claude-cli", "opencode-cli", "dsh-cli"].map(name => [name, copy(`backend.providerPreset.displayName.${name}`)]),
   ]);
   await fill(modelEditor, "id", "local-model");
   const longName = "回环模型 · " + "LongFixtureProvider".repeat(5);

@@ -19,7 +19,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const modelEntry = fileURLToPath(new URL('../src/external/model-factory.ts', import.meta.url));
 // Snapshot of the merged ListTools definitions. Normalize object key order, but
 // preserve tool/enum order, defaults, annotations and all metadata.
-const EAGER_TOOL_DIGEST = '1be62981b58364489b328af21e6dae73e29257bc4cbfa397f241a8223eb7b5d0';
+const EAGER_TOOL_DIGEST = 'e4b3872d76a73a637f4edab8ced07ae54d75bd8b9a862c99b02bd6e981d95a03';
 const protocols = [
   ['openai-completions', 'openai'], ['openai-responses', 'openai'],
   ['anthropic-messages', 'anthropic'], ['google-generative-ai', 'google'],

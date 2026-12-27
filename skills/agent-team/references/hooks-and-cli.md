@@ -136,17 +136,46 @@ node "ENTRY" --board complete "WORKSPACE" "BOARD" "TASK" REVISION "CALLER" "EVID
   regardless of transport; if the sandbox cannot read the entry or board,
   report the exact error rather than bypassing controls.
 
-## Codex CLI trust boundaries
+## Local CLI trust boundaries
 
-`codex-cli` uses the installed, signed-in Codex CLI with a keyless loopback
-Base URL. Its members do not get built-in `team_task_*` or `team_send_message`
-tools. Codex executes its own tools outside `RuntimeTools.beforeToolCall`:
-Agent Team does not enforce task write scopes or dangerous-command guards on
-those calls. Read-only and review members may still run shell commands inside
-Codex's read-only sandbox; file changes, MCP tool calls and web search fail the
-turn. Strongly prefer `workspace_mode: "worktree"` for writable Codex members.
-Each `codex exec` counts as one runtime turn, and `codexThreadId` is not persisted
-across MCP process restarts.
+Install and configure the corresponding CLI on the MCP host, then choose its
+preset or use a loopback Base URL such as `http://127.0.0.1/codex-cli`. These
+URLs identify the adapter; Agent Team starts a local process, not an HTTP
+request to that URL. Do not set `apiKey` or `apiKeyEnv` on a CLI provider.
+If needed, set the binary override below to the executable and restart MCP.
+
+| Protocol | Binary override | Model and effort |
+| --- | --- | --- |
+| `codex-cli` | `AGENT_TEAM_CODEX_BIN` (also `COMMANDCODEX_CODEX_BIN`) | Model and effort overrides |
+| `agy-cli` | `AGENT_TEAM_AGY_BIN` (native executable only) | Model and effort overrides |
+| `gemini-cli` | `AGENT_TEAM_GEMINI_BIN` | Model override; ignores effort |
+| `claude-cli` | `AGENT_TEAM_CLAUDE_BIN` | Model and effort overrides |
+| `opencode-cli` | `AGENT_TEAM_OPENCODE_BIN` | Model and effort (variant) overrides |
+| `dsh-cli` | `AGENT_TEAM_DSH_BIN` | Only `"default"`; configure the model via `DSH_HOME`. No effort override |
+
+Gemini receives allowlisted host env such as `GEMINI_API_KEY`,
+`GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_APPLICATION_CREDENTIALS`, and
+`GOOGLE_CLOUD_*`. Claude receives `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`.
+API key and auth token values are registered for redaction when their adapters
+are configured; the base URL and boolean mode flags are not redacted.
+Official first-party Claude OAuth sign-in may vary by region. Relay or API-key
+authentication is supported via allowlisted host environment variables or
+Claude Code's `~/.claude/settings.json`. Automated tests use mock CLI processes
+and do not exercise live sign-in or API calls.
+
+CLI members do not get built-in `team_task_*` or `team_send_message` tools.
+Their CLI tools run outside `RuntimeTools.beforeToolCall`: Agent Team’s task
+write-scope and dangerous-command guards do not apply. Review and read-only
+members use adapter-specific plan/read-only modes; writable CLI members
+require `run_command` to be enabled. Codex may still run shell commands in
+its read-only sandbox; file changes, MCP tool calls, and web search fail the
+turn. Other adapters restrict reported tool events to known read tools in
+read-only mode. Stream checks can fail a turn on a reported violation, but
+cannot undo actions or guarantee OS-level isolation. Keep host controls in
+place and strongly prefer `workspace_mode: "worktree"` for writable CLI
+members. Each CLI invocation that runs a model counts as one runtime turn;
+`cliSessionId` is not persisted across MCP process restarts.
 
 ## Troubleshooting
 

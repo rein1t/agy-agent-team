@@ -79,16 +79,26 @@ export interface CliArgumentPolicy {
   readonly validate?: (arg: string, previous: string | undefined) => void;
   /** Opt in to generated config assignments; the common shell-safe grammar still applies. */
   readonly allowsAssignment?: (arg: string, previous: string | undefined) => boolean;
+  /** Allow otherwise-invalid arguments only for a direct native launch. */
+  readonly allowsRawNativeArg?: (arg: string, previous: string | undefined) => boolean;
+  /** Allow additional shell-safe arguments; control characters and cmd metacharacters remain forbidden. */
+  readonly allowsSafeArg?: (arg: string, previous: string | undefined) => boolean;
 }
 
-export function assertCliArguments(args: readonly string[], policy: CliArgumentPolicy): void {
+export function assertCliArguments(args: readonly string[], policy: CliArgumentPolicy, { allowRawNative = false }: {
+  allowRawNative?: boolean;
+} = {}): void {
   for (const [index, arg] of args.entries()) {
+    if (arg.includes("\0")) throw new Error(`Invalid ${policy.commandName} command argument.`);
     const previous = args[index - 1];
     policy.validate?.(arg, previous);
     const assignment = policy.allowsAssignment?.(arg, previous);
-    if (!(assignment ? /^(?:[a-z_]+="[a-z-]+"|[a-z_]+=\{\})$/u : /^[A-Za-z0-9._:/@-]+$/u).test(arg)) {
-      throw new Error(`Invalid ${policy.commandName} command argument.`);
-    }
+    if ((assignment ? /^(?:[a-z_]+="[a-z-]+"|[a-z_]+=\{\})$/u : /^[A-Za-z0-9._:/@-]+$/u).test(arg)) continue;
+    if (!assignment && (
+      (!/[\x00-\x1f\x7f"%!^&|<>()]/u.test(arg) && policy.allowsSafeArg?.(arg, previous) === true)
+      || (allowRawNative === true && policy.allowsRawNativeArg?.(arg, previous) === true)
+    )) continue;
+    throw new Error(`Invalid ${policy.commandName} command argument.`);
   }
 }
 
