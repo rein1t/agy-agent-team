@@ -155,11 +155,14 @@ If needed, set the binary override below to the executable and restart MCP.
 
 Gemini receives allowlisted host env such as `GEMINI_API_KEY`,
 `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_APPLICATION_CREDENTIALS`, and
-`GOOGLE_CLOUD_*`. Claude receives `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`,
-and `CLAUDE_CODE_USE_VERTEX`. The API key values are registered for redaction
-when their adapters are configured; boolean mode flags are not redacted.
-Claude's live authentication flow is unverified in local live tests; automated
-coverage checks flags and mock CLI behavior, not a live sign-in or API call.
+`GOOGLE_CLOUD_*`. Claude receives `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_USE_VERTEX`.
+API key and auth token values are registered for redaction when their adapters
+are configured; the base URL and boolean mode flags are not redacted.
+Official first-party Claude OAuth sign-in may vary by region. Relay or API-key
+authentication is supported via allowlisted host environment variables or
+Claude Code's `~/.claude/settings.json`. Automated tests use mock CLI processes
+and do not exercise live sign-in or API calls.
 
 CLI members do not get built-in `team_task_*` or `team_send_message` tools.
 Their CLI tools run outside `RuntimeTools.beforeToolCall`: Agent Team’s task

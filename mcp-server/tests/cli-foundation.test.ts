@@ -325,12 +325,15 @@ it.each([
   ["workspace", "models"],
   ["global", "providers"],
   ["workspace", "providers"],
-] as const)("redacts host CLI credentials, not mode flags, for %s %s", (layer, kind) => {
+] as const)("redacts host CLI credentials, not relay URLs or mode flags, for %s %s", (layer, kind) => {
   const env = {
     GEMINI_API_KEY: "fixture-gemini-value-abcdefgh",
     ANTHROPIC_API_KEY: "fixture-anthropic-value-ijklmnop",
+    ANTHROPIC_AUTH_TOKEN: "fixture-relay-value-qrstuvwx",
+    ANTHROPIC_BASE_URL: "https://relay.example.test",
     GOOGLE_GENAI_USE_VERTEXAI: "true",
     CLAUDE_CODE_USE_BEDROCK: "1",
+    CLAUDE_CODE_USE_VERTEX: "0",
   };
   const options = { globalConfigPath: join(root, "global.json"), env };
   const workspaceDir = join(root, ".agent-team");
@@ -339,12 +342,12 @@ it.each([
     const { defaultBaseUrl: baseUrl } = getCliAdapter(protocol);
     return [protocol, { protocol, baseUrl, ...(kind === "models" ? { modelId: "default" } : {}) }];
   }));
-  const flags = "GOOGLE_GENAI_USE_VERTEXAI=true CLAUDE_CODE_USE_BEDROCK=1";
-  const text = `${env.GEMINI_API_KEY} ${env.ANTHROPIC_API_KEY} ${flags}`;
+  const nonSecrets = `ANTHROPIC_BASE_URL=${env.ANTHROPIC_BASE_URL} GOOGLE_GENAI_USE_VERTEXAI=true CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_VERTEX=0`;
+  const text = `${env.GEMINI_API_KEY} ${env.ANTHROPIC_API_KEY} ${env.ANTHROPIC_AUTH_TOKEN} ${nonSecrets}`;
   expect(loadModelRegistry(root, options).redact(text)).toBe(text);
   if (layer === "workspace") mkdirSync(workspaceDir);
   writeFileSync(file, JSON.stringify({ [kind]: records }));
-  expect(loadModelRegistry(root, options).redact(text)).toBe(`[redacted] [redacted] ${flags}`);
+  expect(loadModelRegistry(root, options).redact(text)).toBe(`[redacted] [redacted] [redacted] ${nonSecrets}`);
 });
 
 it("keeps a session only across switches within the same CLI protocol", async () => {

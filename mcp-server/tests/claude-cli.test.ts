@@ -94,7 +94,8 @@ it("builds exact fresh writable and resumed read-only arguments", () => {
 });
 
 it("allowlists child environment keys", () => {
-  const allowed = { [BIN]: file, PATH: root, ANTHROPIC_API_KEY: "fixture-credential", CLAUDE_CODE_USE_VERTEX: "true", CLAUDE_CODE_USE_BEDROCK: "0" };
+  const allowed = { [BIN]: file, PATH: root, ANTHROPIC_API_KEY: "fixture-credential", ANTHROPIC_AUTH_TOKEN: "fixture-relay-credential",
+    ANTHROPIC_BASE_URL: "https://relay.example.test", CLAUDE_CODE_USE_VERTEX: "true", CLAUDE_CODE_USE_BEDROCK: "0" };
   expect(childEnv({ ...allowed, OPENAI_API_KEY: "unrelated-fixture", GOOGLE_CLOUD_PROJECT: "not allowed" })).toEqual({ ...childEnv({}), ...allowed });
 });
 
@@ -105,7 +106,7 @@ it("captures the session, sends the prompt via stdin, and normalizes message blo
     { type: "assistant", message: { content: [{ type: "text", text: "draft" }] } }, result);
   const out = await run({ readOnly: true });
   expect(out.message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "hello world" }],
-    usage: { input: 13, cacheRead: 7, output: 9, totalTokens: 29 } });
+    usage: { input: 13, cacheRead: 7, cacheWrite: 5, output: 9, totalTokens: 34 } });
   expect(out.member.sessionId).toBe("session-1");
   expect(out.session).toHaveBeenCalledExactlyOnceWith("session-1");
   const content = out.transcript.mock.calls.map(([message]) => message.content[0]);
@@ -156,14 +157,30 @@ it("aborts a running child and waits for termination", async () => {
   } finally { controller.abort(); await pending; }
 });
 
+it("redacts relay credentials from replies without hiding the endpoint", async () => {
+  const credential = "fixture-opaque-credential";
+  const relayToken = `${credential}-relay`;
+  const baseUrl = "https://relay.example.test";
+  fixture(init, { ...result, result: `reply marker ${credential} ${relayToken} ${baseUrl}` });
+  const { message } = await run({ env: { ...process.env, [BIN]: file, ANTHROPIC_API_KEY: credential,
+    ANTHROPIC_AUTH_TOKEN: relayToken, ANTHROPIC_BASE_URL: baseUrl } });
+  expect(message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: `reply marker [redacted] [redacted] ${baseUrl}` }] });
+});
+
 it("redacts failed stdout and stderr diagnostics", async () => {
   const credential = "fixture-opaque-credential";
-  fake(`${line({ type: "result", subtype: "error_during_execution", is_error: true, result: "stdout marker " + credential + " true" })} console.error("stderr marker", process.env.ANTHROPIC_API_KEY); process.exitCode = 1;`);
-  const { message } = await run({ env: { ...process.env, [BIN]: file, ANTHROPIC_API_KEY: credential, CLAUDE_CODE_USE_VERTEX: "true" } });
+  const relayToken = "fixture-opaque-relay-token";
+  const baseUrl = "https://relay.example.test";
+  fake(`${line({ type: "result", subtype: "error_during_execution", is_error: true, result: `stdout marker ${relayToken} ${baseUrl} true` })}
+    console.error("stderr marker", process.env.ANTHROPIC_API_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_BASE_URL);
+    process.exitCode = 1;`);
+  const { message } = await run({ env: { ...process.env, [BIN]: file, ANTHROPIC_API_KEY: credential,
+    ANTHROPIC_AUTH_TOKEN: relayToken, ANTHROPIC_BASE_URL: baseUrl, CLAUDE_CODE_USE_VERTEX: "true" } });
   expect(message.stopReason).toBe("error");
-  expect(message.errorMessage).toContain("stdout marker [redacted] true");
-  expect(message.errorMessage).toContain("stderr marker [redacted]");
+  expect(message.errorMessage).toContain(`stdout marker [redacted] ${baseUrl} true`);
+  expect(message.errorMessage).toContain(`stderr marker [redacted] [redacted] ${baseUrl}`);
   expect(message.errorMessage).not.toContain(credential);
+  expect(message.errorMessage).not.toContain(relayToken);
 });
 
 it.skipIf(!WINDOWS)("runs a Windows shim with read-only isolation flags and stdin", async () => {
@@ -180,7 +197,7 @@ it.skipIf(!WINDOWS)("runs a Windows shim with read-only isolation flags and stdi
 
 it("falls back to assistant text and clamps usage components independently", async () => {
   fixture(init, { type: "assistant", message: { content: [{ type: "text", text: "full " }, { type: "text", text: "answer" }] } },
-    { type: "result", subtype: "success", usage: { input_tokens: -8, cache_read_input_tokens: 4, output_tokens: -1 } });
+    { type: "result", subtype: "success", usage: { input_tokens: -8, cache_read_input_tokens: 4, cache_creation_input_tokens: -5, output_tokens: -1 } });
   expect((await run()).message).toMatchObject({ content: [{ type: "text", text: "full answer" }],
-    usage: { input: 0, cacheRead: 4, output: 0, totalTokens: 4 } });
+    usage: { input: 0, cacheRead: 4, cacheWrite: 0, output: 0, totalTokens: 4 } });
 });

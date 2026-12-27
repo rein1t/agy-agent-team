@@ -22,8 +22,8 @@ export const CLAUDE_CLI_DISPLAY_NAME = CLI_DISPLAY_NAMES[PROTOCOL];
 export const CLAUDE_CLI_DEFAULT_BASE_URL = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 const INSTALL_HINT = "Claude Code CLI could not start. Install it or set AGENT_TEAM_CLAUDE_BIN to its executable.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_CLAUDE_BIN"] as const;
-const SENSITIVE_CHILD_ENV = ["ANTHROPIC_API_KEY"] as const;
-const EXTRA_CHILD_ENV = [...SENSITIVE_CHILD_ENV, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", ...BINARY_ENV_VARS] as const;
+const SENSITIVE_CHILD_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
+const EXTRA_CHILD_ENV = [...SENSITIVE_CHILD_ENV, "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", ...BINARY_ENV_VARS] as const;
 const DISALLOWED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch";
 const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS"]);
 const FILE_WRITE_TOOLS = new Set(["Edit", "Write", "NotebookEdit", "MultiEdit"]);
@@ -157,11 +157,13 @@ function claudeEventParser(cwd: string, readOnly: boolean) {
         const usage = isJsonObject(event.usage) ? event.usage : {};
         const input = nonNegativeFiniteNumber(usage.input_tokens) ?? 0;
         const cacheRead = nonNegativeFiniteNumber(usage.cache_read_input_tokens) ?? 0;
+        const cacheWrite = nonNegativeFiniteNumber(usage.cache_creation_input_tokens) ?? 0;
+        const normalized = normalizeCliUsage({ input: input + cacheRead, cacheRead, output: usage.output_tokens });
         const text = messageText(event.result) || reply;
         const events: CliTurnEvent[] = [];
         if (event.session_id !== undefined) events.push({ type: "session", id: event.session_id });
         if (text) events.push(item({ kind: "reply", text }));
-        events.push({ type: "completed", usage: normalizeCliUsage({ input: input + cacheRead, cacheRead, output: usage.output_tokens }) });
+        events.push({ type: "completed", usage: { ...normalized, cacheWrite, totalTokens: normalized.totalTokens + cacheWrite } });
         return events;
       }
     }
@@ -172,10 +174,13 @@ function createClaudeCliStreamFn(model: Model<Api>, member: CliMember): StreamFn
   return (_model, context, options) => {
     const signal = options?.signal;
     const env = buildClaudeChildEnv(member.env);
-    const credential = readEnvValue(env, SENSITIVE_CHILD_ENV[0]);
+    const credentials = SENSITIVE_CHILD_ENV.map(name => readEnvValue(env, name))
+      .filter((value): value is string => Boolean(value))
+      .sort((a, b) => b.length - a.length);
     const turn = new CliTurnSession(model, { ...member,
       redact(text) {
-        const clean = credential ? text.replaceAll(credential, REDACTED) : text;
+        let clean = text;
+        for (const credential of credentials) clean = clean.replaceAll(credential, REDACTED);
         return conservativeRedact(redactCredentialShapes(member.redact?.(clean) ?? clean));
       },
       onSessionId(id) { member.sessionId = id; member.onSessionId?.(id); },
