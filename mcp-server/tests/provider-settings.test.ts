@@ -639,6 +639,32 @@ describe("model provider discovery", () => {
     expect(request).not.toHaveBeenCalled();
   }, 10_000);
 
+  it("applies the HTTP catalog's credential, label and size filters to discovered CLI models", async () => {
+    const reflected = "opaque-reflected-fixture";
+    const env: NodeJS.ProcessEnv = { [ENV]: reflected };
+    const context = fixture(env);
+    await saveModelProvider(context, "global", draft({ apiKeyEnv: ENV }));
+    const file = join(context.workspaceRoot, "gemini.cjs");
+    env.AGENT_TEAM_GEMINI_BIN = file;
+    const rows = [
+      { modelId: `prefix/${reflected}` }, { modelId: "label-secret", displayName: `Label ${reflected}` },
+      { modelId: "label-control", displayName: "Bad\u000b" }, { modelId: "label-too-long", displayName: "z".repeat(201) },
+      { modelId: "clean", displayName: " Trim me " },
+      ...Array.from({ length: 300 }, (_, i) => ({ modelId: `extra-${i}` })),
+    ];
+    writeFileSync(file, `console.log(${JSON.stringify(JSON.stringify(rows))});`);
+    const request = vi.fn<ConfiguredJsonRequest>();
+    const { models } = await discoverModelProvider(context, "workspace", {
+      id: "gemini-cli", displayName: "Gemini CLI", protocol: "gemini-cli", baseUrl: "http://127.0.0.1/gemini-cli",
+    }, undefined, request);
+    expect(models.slice(1, 5)).toEqual([
+      { id: "label-secret" }, { id: "label-control" }, { id: "label-too-long" }, { id: "clean", label: "Trim me" },
+    ]);
+    expect(JSON.stringify(models)).not.toContain(reflected);
+    expect(models.length).toBeLessThanOrEqual(256);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("bounds catalog output and never relays transport errors or abort reasons", async () => {
     const context = fixture();
     const request = vi.fn<ConfiguredJsonRequest>()

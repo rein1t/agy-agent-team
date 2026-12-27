@@ -78,10 +78,31 @@ await withSettingsFixture(async f => {
   await width(360); await theme("dark");
   await wait(() => frame(() => d.documentElement.dataset.theme === "dark"), "dark theme");
   await addModelProvider();
-  const presets = await frame(() => { const select = $("[data-provider-preset]"); return { values: Array.from(select.options, o => o.value), optgroups: select.querySelectorAll("optgroup").length }; });
-  assert.equal(presets.optgroups, 0);
-  assert.deepEqual(presets.values, [...new Set(presets.values)].sort());
-  assert(presets.values.includes("openai") && presets.values.includes("anthropic"));
+  const presets = await frame(() => {
+    const select = $("[data-provider-preset]");
+    return { value: select.value, count: select.options.length, groups: Array.from(select.children, group => ({
+      tag: group.localName, label: group.label, options: Array.from(group.children, option => [option.value, option.textContent]),
+    })) };
+  });
+  assert.deepEqual(presets.groups.map(({ tag, label }) => [tag, label]), [
+    ["optgroup", copy("modelSettings.presetGroup.local")], ["optgroup", copy("modelSettings.presetGroup.cloud")],
+  ]);
+  const [local, cloud] = presets.groups.map(({ options }) => options.map(([id]) => id));
+  const allIds = [...local, ...cloud];
+  assert.equal(new Set(allIds).size, presets.count);
+  assert(allIds.includes(presets.value), "initial preset remains selected");
+  for (const ids of [local, cloud]) assert.deepEqual(ids, [...new Set(ids)].sort());
+  assert.deepEqual(local, ["agy-cli", "claude-cli", "codex-cli", "dsh-cli", "gemini-cli", "lmstudio", "ollama", "opencode-cli", "vllm"]);
+  assert(cloud.includes("openai") && cloud.includes("anthropic"));
+  for (const { options } of presets.groups) {
+    for (const [, label] of options) assert(!label.includes(" · "), `Unexpected category suffix: ${label}`);
+  }
+  for (const [id, label] of presets.groups[0].options) assert.equal(label, copy(`backend.providerPreset.displayName.${id}`));
+  for (const viewport of [360, 400, 760]) {
+    await width(viewport);
+    await noOverflow(`${viewport}/dark/grouped model presets`);
+  }
+  await width(360);
   assert.equal(await frame(() => $(".ms-provider-advanced").open), false);
   assert.equal(await visible(`${modelEditor} input[type=url]`), false);
   assert.equal(await visible(`${modelEditor} .ms-mode`), true, "new provider chooses its configuration mode");

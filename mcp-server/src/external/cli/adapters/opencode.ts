@@ -5,6 +5,7 @@ import { TeamError } from "../../../types.js";
 import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
+import { boundedInteger, MAX_CATALOG_MODELS, MAX_CONTEXT_WINDOW, MAX_OUTPUT_TOKENS, type ProviderCatalogModel } from "../../provider-presets.js";
 import { nonNegativeFiniteNumber } from "../../runtime-usage.js";
 import { assertCliArguments, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { changedWorkspaceFile, CliTurnSession, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
@@ -102,6 +103,70 @@ export async function probeOpencodeBinary(env: NodeJS.ProcessEnv, signal?: Abort
   const error = new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
   if (error.category === "cli_unavailable") error.message = INSTALL_HINT;
   throw error;
+}
+
+const modelArgumentPolicy: CliArgumentPolicy = {
+  commandName: CLI_NAME,
+  validate(arg, previous) {
+    const expected = previous === undefined ? "models" : previous === "--pure" ? "--verbose" : previous === "models" ? "--pure" : undefined;
+    if (arg !== expected) throw new Error("Invalid OpenCode CLI discovery argument.");
+  },
+};
+
+export async function discoverOpencodeModels(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProviderCatalogModel[]> {
+  const timeout = AbortSignal.timeout(10_000);
+  const models: ProviderCatalogModel[] = opencodeCliModels();
+  const seen = new Set(models.map(({ id }) => id));
+  let id: string | undefined;
+  let detail = "";
+  let detailOverflow = false;
+  function finishModel() {
+    if (id === undefined) return;
+    let metadata: JsonObject = {};
+    if (detail && !detailOverflow) {
+      try { metadata = object(JSON.parse(detail)); } catch { /* The model ID is still usable. */ }
+    }
+    const limits = object(metadata.limit);
+    const contextWindow = boundedInteger(limits.context, MAX_CONTEXT_WINDOW);
+    const maxTokens = boundedInteger(limits.output, Math.min(MAX_OUTPUT_TOKENS, contextWindow ?? MAX_OUTPUT_TOKENS));
+    models.push({ id,
+      ...(typeof metadata.name === "string" ? { label: metadata.name } : {}),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+    });
+    seen.add(id);
+    id = undefined;
+    detail = "";
+    detailOverflow = false;
+  }
+  try {
+    const file = resolveOpencodeBinary(env);
+    if (file) {
+      const result = await runCliProcess({
+        file, cwd: process.cwd(), args: ["models", "--pure", "--verbose"], env: buildOpencodeChildEnv(env), argumentPolicy: modelArgumentPolicy,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout, prompt: "", diagnosticName: CLI_NAME,
+        onLine(raw) {
+          if (models.length >= MAX_CATALOG_MODELS) return;
+          const line = raw.trim();
+          if (line.length <= 128 && /^[\w.:@-]+\/[\w.:@/-]+$/u.test(line)) {
+            finishModel();
+            try { assertOpencodeModelId(line); } catch { return; }
+            if (models.length < MAX_CATALOG_MODELS && !seen.has(line)) id = line;
+          } else if (id !== undefined && !detailOverflow && (detail || line.startsWith("{"))) {
+            // Buffer only the current verbose block, not the complete provider listing.
+            if (detail.length + line.length + 1 > 64 * 1024) detailOverflow = true;
+            else detail += line + "\n";
+          }
+        },
+      });
+      if (result.code === 0 && !result.oversizedLine && !signal?.aborted && !timeout.aborted) {
+        finishModel();
+        return models;
+      }
+    }
+  } catch { /* Discovery diagnostics expose only fixed messages. */ }
+  if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+  throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
 }
 
 const object = (value: unknown): JsonObject => isJsonObject(value) ? value : {};
@@ -251,10 +316,11 @@ export const opencodeAdapter = {
   credentialMode: "loopback_no_key",
   supportsEffort: true,
   supportsModelOverride: true,
-  supportsDynamicDiscovery: false,
+  supportsDynamicDiscovery: true,
   requiresRunCommandForWrite: true,
   readOnlyPolicy: "unless_shell_enabled",
   fallbackModels: opencodeCliModels,
+  discoverModels: discoverOpencodeModels,
   probe: probeOpencodeBinary,
   createStreamFn: createOpencodeCliStreamFn,
   assertModelId: assertOpencodeModelId,
