@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project’s original code and documentation are licensed under the [MIT + NO CLAUDE License](LICENSE) (`MITNC-1.0`). The third-party open-source packages bundled into `dist/` and the built-in third-party artwork listed below retain their original licenses and copyright notices. `MITNC-1.0` does not apply to or alter those third-party licenses or notices.
+This project’s original code and documentation are licensed under the [MIT License](LICENSE). The third-party open-source packages bundled into `dist/` and the built-in third-party artwork listed below retain their original licenses and copyright notices.
 
 ## Bundled packages
 

@@ -44,7 +44,7 @@ EXPECTED_FILES = {
     "AVATAR-PACK-SPEC.md", "CHANGELOG.md", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md",
     "i18n/zh-CN/AVATAR-PACK-SPEC.md", "i18n/zh-CN/CHANGELOG.md", "i18n/zh-CN/README.md",
     "assets/logo.png", *SCREENSHOTS,
-    "agents/team-reviewer.md", "agents/team-worker.md", "examples/models.example.json",
+    "agents/team-reviewer.md", "agents/team-worker.md", "agy-market.json", "examples/models.example.json",
     "hooks.json", "mcp_config.json", "package.json", "plugin.json",
     "sidecars/team-wake/index.mjs", "sidecars/team-wake/sidecar.json",
     "skills/agent-team/SKILL.md", "skills/agent-team/references/hooks-and-cli.md",
@@ -221,6 +221,16 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(json.loads(archive.read("package.json")), {"version": VERSION})
         with tarfile.open(self.output / TAR_NAME, mode="r:gz") as archive:
             self.assertEqual(json.load(archive.extractfile("package.json")), {"version": VERSION})
+
+    def test_missing_required_market_manifest_fails_without_outputs_or_handshake(self) -> None:
+        self.build_fixture(omit="agy-market.json")
+        with patch.object(release, "verify_mcp") as handshake:
+            code, out, err = self.run_cli("--output", str(self.output))
+        self.assertEqual(code, 1, err)
+        self.assertIn("Required file is missing: agy-market.json", err)
+        self.assertEqual(out, "")
+        self.assertFalse(self.output.exists())
+        handshake.assert_not_called()
 
     def test_missing_required_notice_fails_without_outputs(self) -> None:
         self.build_fixture(omit=NOTICE)

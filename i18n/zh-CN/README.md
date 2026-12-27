@@ -13,7 +13,7 @@
   <a href="https://github.com/rein1t/agy-agent-team/releases"><img src="https://img.shields.io/badge/version-v1.3.0-f59e0b?style=flat-square" alt="版本 v1.3.0" /></a>
   <a href="https://antigravity.google/"><img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square" alt="Antigravity Plugin + MCP App" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.19.0-339933?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js >= 22.19.0" /></a>
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 许可证" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT 许可证" /></a>
 </p>
 
 <p><a href="#安装">安装</a> &nbsp;·&nbsp; <a href="#一次协作示例">协作示例</a> &nbsp;·&nbsp; <a href="#常用能力">常用能力</a> &nbsp;·&nbsp; <a href="#看板与设置">看板与设置</a> &nbsp;·&nbsp; <a href="#外部模型与隐私">外部模型</a> &nbsp;·&nbsp; <a href="#排障速查">排障</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">更新日志</a></p>
@@ -245,9 +245,9 @@ node scripts/smoke-reading.mjs             # 速览、全屏、Diff、排版和�
 下面的链接在源码仓库与两个预构建归档中均有效。贡献指南 `CONTRIBUTING.md`（英文）与 `i18n/zh-CN/CONTRIBUTING.md`（中文）仅随源码分发，不放入预构建 ZIP 或 tar.gz。
 
 - [协作协议（SKILL.md）](../../skills/agent-team/SKILL.md) · [Hooks、CLI 与排障](../../skills/agent-team/references/hooks-and-cli.md) · [看板、Aux Pane 与像素头像](../../skills/agent-team/references/ui-and-avatars.md)
-- [头像包规范](AVATAR-PACK-SPEC.md) · [外部模型示例配置](../../examples/models.example.json) · [team-worker](../../agents/team-worker.md) / [team-reviewer](../../agents/team-reviewer.md) · [MIT + NO CLAUDE License](../../LICENSE)（`MITNC-1.0`、`LicenseRef-MITNC-1.0`；源码可用） · [第三方许可与版权声明](../../THIRD_PARTY_NOTICES.md)
+- [头像包规范](AVATAR-PACK-SPEC.md) · [外部模型示例配置](../../examples/models.example.json) · [team-worker](../../agents/team-worker.md) / [team-reviewer](../../agents/team-reviewer.md) · [MIT 许可证](../../LICENSE) · [第三方许可与版权声明](../../THIRD_PARTY_NOTICES.md)
 
-本项目原创代码与文档采用源码可用（source-available）的 [MIT + NO CLAUDE License](../../LICENSE)（`MITNC-1.0`，SPDX 标识符 `LicenseRef-MITNC-1.0`）。打包进 `dist/` 的第三方开源依赖的完整许可与版权声明见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)。第三方素材保留各自许可；商标与品牌标识归各自权利人所有，不授予任何商标权。内置「原厂商 Logo（社区测试包）」的 LobeHub Icons 来源、MIT 与商标声明见 [NOTICE（上游）](https://github.com/rein1t/agy-agent-team/blob/main/mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt)。NOTICE 本地路径：源码 `mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt`，预构建包 `dist/assets/avatar-packs/community-vendor-logos/NOTICE.txt`。该皮肤包与所列公司无关联，未获背书或赞助。
+本项目原创代码与文档采用 [MIT 许可证](../../LICENSE)。打包进 `dist/` 的第三方开源依赖的完整许可与版权声明见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)。第三方素材保留各自许可；商标与品牌标识归各自权利人所有，不授予任何商标权。内置「原厂商 Logo（社区测试包）」的 LobeHub Icons 来源、MIT 与商标声明见 [NOTICE（上游）](https://github.com/rein1t/agy-agent-team/blob/main/mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt)。NOTICE 本地路径：源码 `mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt`，预构建包 `dist/assets/avatar-packs/community-vendor-logos/NOTICE.txt`。该皮肤包与所列公司无关联，未获背书或赞助。
 
 ## 致谢与声明
 
@@ -269,4 +269,4 @@ node scripts/smoke-reading.mjs             # 速览、全屏、Diff、排版和�
 
 > 本项目为独立社区插件，与 Google 及 Antigravity 官方无隶属、赞助或背书关系。
 
-<div align="center"><sub>为 Google Antigravity 而做 · <a href="../../LICENSE">MIT + NO CLAUDE License</a>（<code>MITNC-1.0</code>、<code>LicenseRef-MITNC-1.0</code>；源码可用）</sub></div>
+<div align="center"><sub>为 Google Antigravity 而做 · <a href="../../LICENSE">MIT 许可证</a></sub></div>

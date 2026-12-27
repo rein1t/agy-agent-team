@@ -37,6 +37,7 @@ PLUGIN_FILES = (
     "THIRD_PARTY_NOTICES.md",
     "agents/team-reviewer.md",
     "agents/team-worker.md",
+    "agy-market.json",
     "assets/logo.png",
     "assets/screenshots/en/board.png",
     "assets/screenshots/en/review.png",

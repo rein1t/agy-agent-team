@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "pluginRoot": ".",
+  "categories": ["productivity", "developer-tools"],
+  "tags": ["agent-team", "multi-agent", "task-board", "mcp-app", "sidecar"],
+  "platforms": ["win32", "darwin", "linux"],
+  "releaseAsset": "agent-team.tar.gz",
+  "preservePaths": []
+}

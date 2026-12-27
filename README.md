@@ -13,7 +13,7 @@
   <a href="https://github.com/rein1t/agy-agent-team/releases"><img src="https://img.shields.io/badge/version-v1.3.0-f59e0b?style=flat-square" alt="Version v1.3.0" /></a>
   <a href="https://antigravity.google/"><img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square" alt="Antigravity Plugin + MCP App" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.19.0-339933?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js >= 22.19.0" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p><a href="#installation">Installation</a> &nbsp;·&nbsp; <a href="#collaboration-example">Example</a> &nbsp;·&nbsp; <a href="#common-capabilities">Capabilities</a> &nbsp;·&nbsp; <a href="#dashboard-and-settings">Dashboard</a> &nbsp;·&nbsp; <a href="#external-models-and-privacy">External Models</a> &nbsp;·&nbsp; <a href="#troubleshooting-quick-reference">Troubleshooting</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a></p>
@@ -245,9 +245,9 @@ For contribution guidelines, branches and worktrees, CI, packaging, and release 
 The links below work in the source repository and both prebuilt archives. Both contribution guides, `CONTRIBUTING.md` (English) and `i18n/zh-CN/CONTRIBUTING.md` (Simplified Chinese), ship with source only and are not included in the prebuilt ZIP or tar.gz.
 
 - [Collaboration protocol (SKILL.md)](skills/agent-team/SKILL.md) · [Hooks, CLI, and troubleshooting](skills/agent-team/references/hooks-and-cli.md) · [Board, Aux Pane, and pixel avatars](skills/agent-team/references/ui-and-avatars.md)
-- [Avatar pack specification](AVATAR-PACK-SPEC.md) · [External model example config](examples/models.example.json) · [team-worker](agents/team-worker.md) / [team-reviewer](agents/team-reviewer.md) · [MIT + NO CLAUDE License](LICENSE) (`MITNC-1.0`, `LicenseRef-MITNC-1.0`; source-available) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [Avatar pack specification](AVATAR-PACK-SPEC.md) · [External model example config](examples/models.example.json) · [team-worker](agents/team-worker.md) / [team-reviewer](agents/team-reviewer.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-Original code and documentation in this project are licensed under the source-available [MIT + NO CLAUDE License](LICENSE) (`MITNC-1.0`, SPDX identifier `LicenseRef-MITNC-1.0`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full license and copyright notices for third-party open-source dependencies bundled in `dist/`. Third-party assets retain their respective licenses, and trademarks and brand marks remain with their respective rights holders; no trademark rights are granted. The built-in **Vendor Logos (Community Test Pack)** lists its LobeHub Icons sources, MIT license, and trademark notices in [NOTICE (upstream)](https://github.com/rein1t/agy-agent-team/blob/main/mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt). Local NOTICE paths: source `mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt`; prebuilt package `dist/assets/avatar-packs/community-vendor-logos/NOTICE.txt`. This skin pack is not affiliated with, endorsed by, or sponsored by the companies listed.
+Original code and documentation in this project are licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full license and copyright notices for third-party open-source dependencies bundled in `dist/`. Third-party assets retain their respective licenses, and trademarks and brand marks remain with their respective rights holders; no trademark rights are granted. The built-in **Vendor Logos (Community Test Pack)** lists its LobeHub Icons sources, MIT license, and trademark notices in [NOTICE (upstream)](https://github.com/rein1t/agy-agent-team/blob/main/mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt). Local NOTICE paths: source `mcp-server/src/assets/avatar-packs/community-vendor-logos/NOTICE.txt`; prebuilt package `dist/assets/avatar-packs/community-vendor-logos/NOTICE.txt`. This skin pack is not affiliated with, endorsed by, or sponsored by the companies listed.
 
 ## Acknowledgements
 
@@ -269,4 +269,4 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list and origi
 
 > This is an independent community plugin and is not affiliated with, sponsored by, or endorsed by Google or Google Antigravity.
 
-<div align="center"><sub>Built for Google Antigravity · <a href="LICENSE">MIT + NO CLAUDE License</a> (<code>MITNC-1.0</code>, <code>LicenseRef-MITNC-1.0</code>; source-available)</sub></div>
+<div align="center"><sub>Built for Google Antigravity · <a href="LICENSE">MIT License</a></sub></div>
