@@ -595,10 +595,22 @@ export class ExternalRuntime {
 
   private loadRegistry(state: BoardState, configWorkspaceRoot?: string): ModelRegistry {
     const workspaceRoot = configWorkspaceRoot ?? state.workspaceRoot;
-    const options: { globalConfigPath?: string; env: NodeJS.ProcessEnv } = { env: this.env };
-    if (this.globalConfigPath !== undefined) options.globalConfigPath = this.globalConfigPath;
-    const registry = loadModelRegistry(workspaceRoot, options);
-    state.redact = createWebRedactor({ workspaceRoot, env: this.env }, registry.redact);
+    const rules: string[] = [];
+    const observeRules = (fingerprint: string) => { rules.push(fingerprint); };
+    // Pin named model ENV lookups for this load, so getApiKey cannot add a
+    // credential that was not covered by the observed model rules.
+    const modelValues = new Map<PropertyKey, unknown>();
+    const env = new Proxy(this.env, {
+      get(target, key) {
+        if (!modelValues.has(key)) modelValues.set(key, Reflect.get(target, key));
+        return modelValues.get(key);
+      },
+    });
+    const registry = loadModelRegistry(workspaceRoot, {
+      env, observeRules, ...(this.globalConfigPath === undefined ? {} : { globalConfigPath: this.globalConfigPath }),
+    });
+    state.redact = createWebRedactor({ workspaceRoot, env: this.env }, registry.redact, observeRules);
+    state.redactionRules = JSON.stringify(rules);
     return registry;
   }
 

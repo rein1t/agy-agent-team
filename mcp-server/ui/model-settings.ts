@@ -864,13 +864,13 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     // ENV entered without an address binds to the first valid origin. An ENV
     // belonging to an already-selected source must not follow manual URL edits.
     let envOrigin = typedOrigin;
-    const onConnectionChange = (manualAddressEdit = false): void => {
+    const onConnectionChange = (preserveEnvBinding = false): void => {
       const origin = currentUrl(baseUrl.value)?.origin;
       if (origin !== typedOrigin) {
         password.value = "";
         clearKey.checked = false;
       }
-      if (!manualAddressEdit) {
+      if (!preserveEnvBinding) {
         envOrigin = origin;
         target.envClearedForOrigin = false;
       } else if (origin !== undefined) {
@@ -988,13 +988,15 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     baseUrl.addEventListener("input", onAddressEdit);
     baseUrl.addEventListener("change", onAddressEdit);
     protocol.addEventListener("change", () => {
-      if (target.mode === "custom" && protocol.value === "codex-cli") {
+      const keyless = target.mode === "custom" && protocol.value === "codex-cli";
+      if (keyless) {
         const url = currentUrl(baseUrl.value);
         if (!url || !loopback(url.hostname)) baseUrl.value = CODEX_BASE_URL;
         apiKeyEnv.value = "";
       }
       clearFieldIssue(target);
-      onConnectionChange();
+      // A protocol-only change does not replace the HTTP credential's origin.
+      onConnectionChange(!keyless);
       invalidateProbe(target);
     });
     const onEnvEdit = (): void => {

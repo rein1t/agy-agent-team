@@ -43,6 +43,8 @@ export interface BoardState {
   readonly boardDir: string;
   readonly externalDir: string;
   redact: Redactor;
+  /** In-process identity of the rules used by the last successful registry load. */
+  redactionRules?: string;
   readonly members: Map<string, MemberRecord>;
   /** Members whose activity entry must never survive, e.g. a spawn that failed. */
   readonly purged: Map<string, number>;
@@ -116,7 +118,7 @@ export interface MemberRecord {
   allowedTools: readonly WorkspaceToolName[];
   readonly workspaceMode: "inherit" | "worktree";
   readonly redact: Redactor;
-  addRedactor(redact: Redactor, registry: ModelRegistry): void;
+  addRedactor(redact: Redactor, registry: ModelRegistry, fingerprint?: string): void;
   containsConfiguredCredential: ModelRegistry["containsConfiguredCredential"];
   readonly transcript: MemberTranscript;
   transcriptBase: number;

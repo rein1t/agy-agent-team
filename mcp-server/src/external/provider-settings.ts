@@ -347,7 +347,7 @@ export async function discoverModelProvider(
 
 export async function testModelProvider(
   context: ProviderContext, scope: ConfigScope, input: unknown, signal?: AbortSignal, request?: ConfiguredJsonRequest,
-): Promise<{ ok: true; modelCount: number; models?: ProviderCatalogModel[] }> {
+): Promise<{ ok: true; modelCount: number }> {
   const { models } = await discoverModelProvider(context, scope, input, signal, request);
   return { ok: true, modelCount: models.length };
 }

@@ -110,6 +110,7 @@ if (input.endsWith("many calls") || input.endsWith("too many open")) {
   }
 }
 if (input.endsWith("malformed")) console.log("not json");
+if (input.endsWith("oversized-change")) item("file_change", { file_path: "not-reported.ts", padding: "x".repeat(1024 * 1024) });
 if (input.endsWith("non-object")) console.log("[]");
 if (input.endsWith("open")) item("command", { id: "unfinished" }, "started");
 if (input.endsWith("error-event")) emit({ type: "error", message: "invalid request" });
@@ -346,23 +347,47 @@ describe("codex-cli", () => {
       protocol: "openai-completions", baseUrl: "https://example.invalid", modelId: "example", apiKey,
     } } }));
     configure("fixture-private-437");
+    // Instrument the real registry loads, keeping both rule sets and their behavior intact.
+    const loadRegistry = runtime["loadRegistry"].bind(runtime);
+    const loads: { redact: (text: string) => string; check: (text: string) => boolean }[] = [];
+    const loader = runtime as unknown as { loadRegistry: typeof loadRegistry };
+    vi.spyOn(loader, "loadRegistry").mockImplementation((state, workspaceRoot) => {
+      const registry = loadRegistry(state, workspaceRoot);
+      const redact = vi.fn(state.redact);
+      const check = vi.fn(registry.containsConfiguredCredential);
+      state.redact = redact;
+      loads.push({ redact, check });
+      return { ...registry, containsConfiguredCredential: check };
+    });
     const { member_id } = await runtime.spawn(board, worker);
     await runtime.wait(board, { timeoutSeconds: 4 });
     const record = runtime["boardState"](board).members.get(member_id)!;
     const redact = record.redact;
-    const extraRedactor = vi.fn((text: string) => text);
-    const extraCheck = vi.fn(() => false);
-    const source = { ...loadModelRegistry(root, { globalConfigPath, env }), containsConfiguredCredential: extraCheck };
-    record.addRedactor(extraRedactor, source);
-    record.addRedactor(extraRedactor, source);
-    redact("plain text");
-    expect(record.containsConfiguredCredential("plain text")).toBe(false);
-    expect(extraRedactor).toHaveBeenCalledTimes(1);
-    expect(extraCheck).toHaveBeenCalledTimes(1);
+    const expectActiveLoads = (...active: number[]) => {
+      for (const load of loads) {
+        vi.mocked(load.redact).mockClear();
+        vi.mocked(load.check).mockClear();
+      }
+      expect(redact("ordinary text")).toBe("ordinary text");
+      expect(record.containsConfiguredCredential("ordinary text")).toBe(false);
+      for (const [index, load] of loads.entries()) {
+        expect(load.redact).toHaveBeenCalledTimes(Number(active.includes(index)));
+        expect(load.check).toHaveBeenCalledTimes(Number(active.includes(index)));
+      }
+    };
+    await runtime.switchModel(board, member_id, "other");
+    await runtime.switchModel(board, member_id, "high");
+    expect(loads).toHaveLength(3);
+    expectActiveLoads(0);
+
     configure("rotated-private-198");
     await runtime.switchModel(board, member_id, "high");
+    await runtime.switchModel(board, member_id, "high");
+    expect(loads).toHaveLength(5);
+    expectActiveLoads(0, 3);
     const secrets = "fixture-private-437 rotated-private-198";
     expect(redact(secrets)).toBe("[redacted] [redacted]");
+    for (const secret of secrets.split(" ")) expect(record.containsConfiguredCredential(secret)).toBe(true);
     await runtime.message(board, { memberId: member_id, message: "rotation" });
     const result = await runtime.wait(board, { timeoutSeconds: 4 });
     expect(result.members[0]?.last_summary).toBe("summary [redacted] [redacted]");
@@ -584,6 +609,24 @@ describe("codex-cli", () => {
     },
   );
 
+  it.each(["oversized-change", "malformed", "non-object"])(
+    "rejects an invalid stream before publishing a read-only reply or saving the thread (%s)", async reason => {
+      const effects = { onThreadId: vi.fn(), onModifiedFile: vi.fn(), onPublishedReply: vi.fn(), onTranscriptMessage: vi.fn() };
+      const run = testStream({ readOnly: true, ...effects });
+      const result = await (await run(reason)).result();
+      expect(result).toMatchObject({ stopReason: "error", content: [], errorMessage: expect.stringMatching(/invalid event stream/u) });
+      expect(effects.onThreadId).not.toHaveBeenCalled();
+      expect(effects.onModifiedFile).not.toHaveBeenCalled();
+      expect(effects.onPublishedReply).not.toHaveBeenCalled();
+      expect(effects.onTranscriptMessage.mock.calls.some(([message]) =>
+        message.role === "assistant" && message.content.some((block: { type: string }) => block.type === "text"))).toBe(false);
+      expect((await (await run("retry normally")).result()).stopReason).toBe("stop");
+      expect(calls().map(call => call.args[0])).toEqual(["exec", "exec"]);
+      expect(calls()[1]!.args).not.toContain("resume");
+      expect(effects.onThreadId.mock.calls).toEqual([["thread-42"]]);
+    },
+  );
+
   it("allows reasoning and command events in the read-only sandbox", async () => {
     const onTranscriptMessage = vi.fn();
     const result = await (await testStream({ readOnly: true, onTranscriptMessage })("inspect only")).result();
@@ -603,16 +646,31 @@ describe("codex-cli", () => {
     expect(result.errorMessage).not.toContain("protected-value");
   });
 
-  it.skipIf(process.platform !== "win32")("round-trips model and config flags through a real Windows .cmd shim", async () => {
+  it.skipIf(process.platform !== "win32")("round-trips a Windows .cmd shim without using a workspace cmd.exe", async () => {
     const shim = join(root, "codex wrapper.cmd");
     writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
+    writeFileSync(join(root, "cmd.exe"), "Not a Windows executable");
     env.AGENT_TEAM_CODEX_BIN = shim;
+    env.PATH = root;
+    env.COMSPEC = join(root, "cmd.exe");
     await probeCodexBinary(env);
     const result = await (await testStream({ reasoningEffort: "max", readOnly: true }, "gpt-5.3-codex")("hello")).result();
     expect(result).toMatchObject({ stopReason: "stop" });
     expect(calls().map(call => call.args)).toEqual([
       ["--version"], ["exec", "--json", "-m", "gpt-5.3-codex", "-c", 'model_reasoning_effort="xhigh"', ...readOnlyArgs, "--skip-git-repo-check", "-"],
     ]);
+  });
+
+  it.skipIf(process.platform !== "win32")("does not fall back to interpreter lookup without an absolute System32 file", async () => {
+    const shim = join(root, "codex wrapper.cmd");
+    writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
+    mkdirSync(join(root, "System32", "cmd.exe"), { recursive: true });
+    vi.stubEnv("SYSTEMROOT", root);
+    vi.stubEnv("WINDIR", "relative-windows");
+    env.AGENT_TEAM_CODEX_BIN = shim;
+    const result = await (await testStream()("hello")).result();
+    expect(result).toMatchObject({ stopReason: "error", errorMessage: "Unable to locate Windows System32 cmd.exe." });
+    expect(calls()).toEqual([]);
   });
 
   it.each(['a"b', "two words", " o3", "o3\n", "-m", "a&b", "a|b", "a<b", "a>b", "a^b", "a%b", "a!b"])(

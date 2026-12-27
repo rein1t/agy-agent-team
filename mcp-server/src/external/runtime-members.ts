@@ -373,7 +373,7 @@ export class RuntimeMembers {
       previous_reasoning_effort: previousEffort, reasoning_effort: record.turnEffort,
     };
     record.allowedTools = allowedTools;
-    record.addRedactor(redact, registry);
+    record.addRedactor(redact, registry, state.redactionRules);
     // A per-member or runtime test seam keeps its fake stream; only the descriptor changes.
     agent.state.model = external.model;
     agent.state.tools = this.bindModel(record, external);
@@ -434,6 +434,7 @@ export class RuntimeMembers {
     if (config.protocol === "codex-cli") codexReadOnly(request, allowedTools);
     const redactors = [redact];
     const credentialChecks = [registry.containsConfiguredCredential];
+    const ruleFingerprints = new Set(state.redactionRules === undefined ? [] : [state.redactionRules]);
     const memberRedact: Redactor = text => redactors.reduce((value, apply) => apply(value), text);
     const policy = resolveRuntimePolicy({
       workspaceRoot: request.toolWorkspaceRoot ?? state.workspaceRoot,
@@ -476,7 +477,12 @@ export class RuntimeMembers {
       allowedTools,
       workspaceMode: request.workspaceMode,
       redact: memberRedact,
-      addRedactor(next, source) {
+      addRedactor(next, source, fingerprint) {
+        // Registry reloads create new closures, even when the rules did not change.
+        if (fingerprint !== undefined) {
+          if (ruleFingerprints.has(fingerprint)) return;
+          ruleFingerprints.add(fingerprint);
+        }
         if (!redactors.includes(next)) redactors.push(next);
         if (!credentialChecks.includes(source.containsConfiguredCredential)) credentialChecks.push(source.containsConfiguredCredential);
       },

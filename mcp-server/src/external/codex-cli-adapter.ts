@@ -48,6 +48,17 @@ function candidateStat(file: string) {
   try { return statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
 }
 
+function system32Executable(name: "cmd.exe" | "taskkill.exe"): string | undefined {
+  // Use the host environment, never PATH, COMSPEC, or a member's cwd.
+  for (const variable of ["SYSTEMROOT", "WINDIR"]) {
+    const root = readEnvValue(process.env, variable);
+    if (!root || !path.isAbsolute(root) || !/^[a-z]:[\\/]/iu.test(root)) continue;
+    const file = path.join(root, "System32", name);
+    if (candidateStat(file)?.isFile()) return file;
+  }
+  return undefined;
+}
+
 function executable(file: string): boolean {
   const stat = candidateStat(file);
   return !!stat?.isFile() && (WINDOWS || (stat.mode & 0o111) !== 0 || /\.[cm]?js$/iu.test(file));
@@ -134,8 +145,10 @@ function startCodex(env: NodeJS.ProcessEnv, cwd: string, args: string[]) {
   if (/\.[cm]?js$/iu.test(file)) return spawn(process.execPath, [file, ...args], options);
   if (WINDOWS && /\.(cmd|bat)$/iu.test(file)) {
     if (/["%!\r\n]/u.test(file)) throw new Error("Invalid Codex executable path.");
+    const interpreter = system32Executable("cmd.exe");
+    if (!interpreter) throw new Error("Unable to locate Windows System32 cmd.exe.");
     const command = ['"' + file + '"', ...args.map(arg => '"' + arg.replaceAll('"', '\\"') + '"')].join(" ");
-    return spawn("cmd.exe", ["/d", "/v:off", "/s", "/c", '"' + command + '"'], { ...options, windowsVerbatimArguments: true });
+    return spawn(interpreter, ["/d", "/v:off", "/s", "/c", '"' + command + '"'], { ...options, windowsVerbatimArguments: true });
   }
   return spawn(file, args, options);
 }
@@ -144,8 +157,13 @@ async function stopTree(child: ChildProcess): Promise<void> {
   const pid = child.pid;
   if (!pid) return;
   if (WINDOWS) {
+    const taskkill = system32Executable("taskkill.exe");
+    if (!taskkill) {
+      child.kill();
+      return;
+    }
     await new Promise<void>(resolve => {
-      execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2000 }, error => {
+      execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2000 }, error => {
         if (error) child.kill();
         resolve();
       });
@@ -355,7 +373,7 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
   return (_model, context, options) => {
     const stream = createAssistantMessageEventStream();
     const signal = options?.signal;
-    const readOnly = member.readOnly || member.reviewer;
+    const readOnly = Boolean(member.readOnly || member.reviewer);
     const partial: AssistantMessage = {
       role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
       usage: EMPTY_USAGE, timestamp: Date.now(), stopReason: "stop",
@@ -379,7 +397,8 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
     }
 
     function flushProgress(): void {
-      if (!pendingReply) return;
+      // Read-only turns publish reply text only after validating the whole stream.
+      if (readOnly || !pendingReply) return;
       assistant({ type: "text", text: redact(pendingReply) });
       pendingReply = "";
     }
@@ -538,9 +557,11 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
         throw new Error(["Codex CLI turn failed (exit " + result.code + ")", failure, result.stderr.trim()].filter(Boolean).join("\n"));
       }
       if (!member.threadId && !observedThreadId) throw new Error("Missing or invalid Codex CLI thread ID.");
-      if (member.reviewer && (result.oversizedLine || malformedEvent || failedTool || openCalls.size > 0
-        || failure || !terminalReply || !reply.trim())) {
-        throw new Error("Codex CLI review failed: invalid event stream, incomplete tools or missing final reply.");
+      if (readOnly && (result.oversizedLine || malformedEvent)) {
+        throw new Error(member.reviewer ? "Codex CLI review failed: invalid event stream." : "Codex CLI read-only turn failed: invalid event stream.");
+      }
+      if (member.reviewer && (failedTool || openCalls.size > 0 || failure || !terminalReply || !reply.trim())) {
+        throw new Error("Codex CLI review failed: incomplete tools or missing final reply.");
       }
       if (observedThreadId) {
         member.threadId = observedThreadId;
