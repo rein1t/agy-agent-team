@@ -160,13 +160,18 @@ export class CliTurnSession {
     };
   }
 
-  /** Each adapter translates a bounded JSON object into a protocol-neutral event. */
-  consumeLine(line: string, normalize: (value: JsonObject) => CliTurnEvent | undefined): void {
+  /** Each adapter translates a bounded JSON object into zero or more protocol-neutral events. */
+  consumeLine(line: string, normalize: (value: JsonObject) => CliTurnEvent | readonly CliTurnEvent[] | undefined): void {
     let value: unknown;
     try { value = JSON.parse(line); } catch { this.malformedEvent = true; return; }
     if (!isJsonObject(value)) { this.malformedEvent = true; return; }
-    const event = normalize(value);
-    if (!event) return;
+    const events = normalize(value);
+    if (!events) return;
+    if ("type" in events) this.consumeEvent(events);
+    else for (const event of events) this.consumeEvent(event);
+  }
+
+  private consumeEvent(event: CliTurnEvent): void {
     switch (event.type) {
       case "malformed": this.malformedEvent = true; break;
       case "violation": if (this.readOnly) throw new Error(event.message); break;

@@ -6,9 +6,9 @@ import { normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCodexCliArgs, createCodexStreamFn } from "../src/external/codex-cli-adapter.js";
 import { parseCodexVersion, probeCodexCapabilities } from "../src/external/cli/adapters/codex.js";
-import { resolveCliBinary, windowsCmdArguments } from "../src/external/cli/binary.js";
+import { assertCliArguments, resolveCliBinary, windowsCmdArguments } from "../src/external/cli/binary.js";
 import { CliTurnSession, MAX_LINE, normalizeCliUsage, readBoundedLines, type CliTurnEvent } from "../src/external/cli/jsonl-stream.js";
-import { buildCliChildEnv, runCliProcess } from "../src/external/cli/process.js";
+import { buildCliChildEnv, runCliProcess, startCliProcess } from "../src/external/cli/process.js";
 import { CLI_PROTOCOLS, getCliAdapter, listCliAdapters } from "../src/external/cli/registry.js";
 import { saveModelProvider } from "../src/external/provider-settings.js";
 import { ExternalRuntime } from "../src/external/runtime.js";
@@ -67,6 +67,70 @@ describe("CLI binary and child process", () => {
     }
   });
 
+  it("allows raw arguments only with explicit native opt-in and never allows NUL", () => {
+    const raw = "two words\n雪";
+    const allowsRawNativeArg = vi.fn((arg: string, previous: string | undefined) => previous === "--prompt" && arg.startsWith(raw));
+    const rawPolicy = { ...policy, allowsRawNativeArg };
+    const args = ["--prompt", raw];
+    expect(() => assertCliArguments(args, rawPolicy)).toThrow(/command argument/u);
+    expect(() => windowsCmdArguments(String.raw`F:\bin\cli.cmd`, args, rawPolicy)).toThrow(/command argument/u);
+    expect(allowsRawNativeArg).not.toHaveBeenCalled();
+    expect(() => assertCliArguments(args, rawPolicy, { allowRawNative: true })).not.toThrow();
+    expect(allowsRawNativeArg).toHaveBeenCalledWith(raw, "--prompt");
+    expect(() => assertCliArguments([raw], rawPolicy, { allowRawNative: true })).toThrow(/command argument/u);
+    expect(() => assertCliArguments(["--prompt", raw + "\0"], rawPolicy, { allowRawNative: true })).toThrow(/command argument/u);
+  });
+
+  it("preserves raw arguments in a direct native process and closes stdin for an empty prompt", async () => {
+    const script = 'console.log(JSON.stringify([process.argv[1], require("node:fs").readFileSync(0, "utf8")]));';
+    const raw = "two words\n雪";
+    const argumentPolicy = { ...policy, allowsRawNativeArg: (arg: string, previous: string | undefined) =>
+      previous === "-e" && arg === script || previous === "--" && arg === raw };
+    const received: string[] = [];
+    const result = await runCliProcess({ file: process.execPath, cwd: root, env: buildCliChildEnv(process.env),
+      args: ["-e", script, "--", raw], argumentPolicy, prompt: "", onLine: line => { received.push(line); }, diagnosticName: "Test CLI" });
+    expect(result).toEqual(cleanExit);
+    expect(received.map(line => JSON.parse(line))).toEqual([[raw, ""]]);
+  });
+
+  it("delivers raw prompt arguments to a Node script without allowing NUL", async () => {
+    const file = join(root, "fixture.mjs");
+    writeFileSync(file, "console.log(JSON.stringify(process.argv.slice(2)));\n");
+    const options = { file, cwd: root, env: buildCliChildEnv(process.env),
+      argumentPolicy: { ...policy, allowsRawNativeArg: (_arg: string, previous: string | undefined) => previous === "-p" } };
+    const raw = "two words\n雪";
+    const received: string[] = [];
+    const result = await runCliProcess({ ...options, args: ["-p", raw], prompt: "",
+      onLine: line => { received.push(line); }, diagnosticName: "Test CLI" });
+    expect(result).toEqual(cleanExit);
+    expect(received.map(line => JSON.parse(line))).toEqual([["-p", raw]]);
+    expect(() => startCliProcess({ ...options, args: ["-p", raw + "\0"] })).toThrow(/command argument/u);
+  });
+
+  it.each(["shim.cmd", "shim.bat", "cmd.exe"])("does not enable raw arguments for %s", name => {
+    expect(() => startCliProcess({ file: join(root, name), cwd: root, env: {}, args: ["two words"],
+      argumentPolicy: { ...policy, allowsRawNativeArg: () => true } })).toThrow(/command argument/u);
+  });
+
+  it("accepts explicitly allowed shell-safe arguments without expanding the cmd grammar to metacharacters", () => {
+    const script = String.raw`F:\bin\cli.cmd`;
+    const staticPrompt = "Follow the instructions provided on stdin above.";
+    const args = ["--tools", "Edit,Write,NotebookEdit", "--prompt", staticPrompt];
+    const safePolicy = { ...policy, allowsSafeArg: (arg: string, previous: string | undefined) =>
+      previous === "--tools" && arg === "Edit,Write,NotebookEdit" || previous === "--prompt" && arg === staticPrompt };
+    expect(() => assertCliArguments(args, safePolicy)).not.toThrow();
+    expect(() => assertCliArguments([staticPrompt], safePolicy)).toThrow(/command argument/u);
+    expect(windowsCmdArguments(script, args, safePolicy)[4]).toBe(
+      `""${script}" "--tools" "Edit,Write,NotebookEdit" "--prompt" "${staticPrompt}""`,
+    );
+    const permissivePolicy = { ...policy, allowsSafeArg: () => true };
+    for (const char of ['"', "%", "!", "^", "&", "|", "<", ">", "(", ")", "\r", "\n", "\t", "\x7f", "\0"]) {
+      const unsafe = [`a${char}b`];
+      expect(() => assertCliArguments(unsafe, permissivePolicy)).toThrow(/command argument/u);
+      expect(() => windowsCmdArguments(script, unsafe, permissivePolicy)).toThrow(/command argument/u);
+    }
+  });
+
   it.skipIf(!WINDOWS)("starts a nested Windows .cmd with spaces through the trusted interpreter", async () => {
     const dir = join(root, "Program Files", "deepseek HARNESS", "bin");
     mkdirSync(dir, { recursive: true });
@@ -104,6 +168,13 @@ describe("CLI binary and child process", () => {
       PATH: root, LC_ALL: "C", codex_home: root, CUSTOM_STATE: root, ...defaultHome,
     });
     if (WINDOWS) expect(buildCliChildEnv({ UserProfile: root })).toEqual({ UserProfile: root, LOCALAPPDATA: join(root, "AppData", "Local") });
+  });
+
+  it("matches explicitly allowed environment prefixes case-insensitively and ignores empty prefixes", () => {
+    const env = { GOOGLE_CLOUD_PROJECT: "project", google_cloud_location: "location", GOOGLE_CLOUDY: "drop-this",
+      UNRELATED: "drop-this", custom_flag: "1" };
+    const child = buildCliChildEnv(env, ["CUSTOM_FLAG"], ["Google_Cloud_", ""]);
+    expect(child).toEqual({ ...buildCliChildEnv({}), GOOGLE_CLOUD_PROJECT: "project", google_cloud_location: "location", custom_flag: "1" });
   });
 });
 
@@ -166,6 +237,22 @@ describe("CLI turn boundaries", () => {
   const options = { name: "Test CLI", generatedIdPrefix: "generated-" };
   const completed: CliTurnEvent = { type: "completed", usage: normalizeCliUsage({}) };
   const reply: CliTurnEvent = { type: "item", completed: true, failed: false, item: { kind: "reply", text: "reply" } };
+
+  it.each(["single line", "paired lines"] as const)("consumes events from %s in order", async scenario => {
+    const onSessionId = vi.fn();
+    const session = new CliTurnSession(model, { reviewer: true, onSessionId }, { ...options, sessionIdLabel: "session" });
+    const started = { type: "session", id: "test-id" } as const;
+    const final = { type: "completed", usage: normalizeCliUsage({ input: 7, output: 2 }) } as const;
+    const normalized = { all: [started, reply, final], first: [started, reply], second: [final] } as const;
+    for (const line of scenario === "single line" ? ['{"t":"all"}'] : ['{"t":"first"}', '{"t":"second"}']) {
+      session.consumeLine(line, value => normalized[value.t as keyof typeof normalized]);
+    }
+    await session.finish(cleanExit);
+    expect(onSessionId).toHaveBeenCalledExactlyOnceWith("test-id");
+    expect(await session.stream.result()).toMatchObject({
+      stopReason: "stop", content: [{ type: "text", text: "reply" }], usage: { totalTokens: 9 },
+    });
+  });
 
   it.each(["oversized", "malformed"] as const)("never publishes a read-only reply after an %s line", async scenario => {
     const onTranscriptMessage = vi.fn();

@@ -15,12 +15,16 @@ const CHILD_ENV = new Set([
   "NODE_EXTRA_CA_CERTS",
 ]);
 
-export function buildCliChildEnv(env: NodeJS.ProcessEnv, extraAllowedKeys: readonly string[] = []): NodeJS.ProcessEnv {
+export function buildCliChildEnv(env: NodeJS.ProcessEnv, extraAllowedKeys: readonly string[] = [],
+  extraAllowedPrefixes: readonly string[] = []): NodeJS.ProcessEnv {
   const child: NodeJS.ProcessEnv = Object.create(null);
   const extra = new Set(extraAllowedKeys.map(key => key.toUpperCase()));
+  const prefixes = extraAllowedPrefixes.filter(Boolean).map(prefix => prefix.toUpperCase());
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
-    if (CHILD_ENV.has(name) || name.startsWith("LC_") || extra.has(name)) child[key] = env[key];
+    if (CHILD_ENV.has(name) || name.startsWith("LC_") || extra.has(name) || prefixes.some(prefix => name.startsWith(prefix))) {
+      child[key] = env[key];
+    }
   }
   const home = (() => { try { return homedir(); } catch { return ""; } })();
   if (WINDOWS) {
@@ -42,16 +46,21 @@ interface CliProcessOptions {
 
 export function startCliProcess({ file, cwd, env, args, argumentPolicy }: CliProcessOptions) {
   // Never call spawn with implicit PATH lookup or shell interpretation.
-  assertCliArguments(args, argumentPolicy);
   if (!path.isAbsolute(file)) throw new Error(`Invalid ${argumentPolicy.commandName} executable path.`);
   const options = { cwd, env, windowsHide: true, detached: !WINDOWS };
-  if (/\.[cm]?js$/iu.test(file)) return spawn(process.execPath, [file, ...args], options);
+  if (/\.[cm]?js$/iu.test(file)) {
+    assertCliArguments(args, argumentPolicy, { allowRawNative: true });
+    return spawn(process.execPath, [file, ...args], options);
+  }
   if (WINDOWS && /\.(cmd|bat)$/iu.test(file)) {
     const argv = windowsCmdArguments(file, args, argumentPolicy);
     const interpreter = system32Executable("cmd.exe");
     if (!interpreter) throw new Error("Unable to locate Windows System32 cmd.exe.");
     return spawn(interpreter, argv, { ...options, windowsVerbatimArguments: true });
   }
+  const executableName = path.basename(file).replace(/[ .]+$/u, "");
+  const allowRawNative = !/\.(?:cmd|bat)$/iu.test(executableName) && !/^cmd(?:\.exe)?$/iu.test(executableName);
+  assertCliArguments(args, argumentPolicy, { allowRawNative });
   return spawn(file, args, options);
 }
 

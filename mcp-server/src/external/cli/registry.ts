@@ -7,14 +7,16 @@ import { CLI_PROTOCOLS, isCliProtocol, type CliProtocol } from "./protocol-metad
 
 export { CLI_DEFAULT_BASE_URLS, CLI_PROTOCOLS, isCliProtocol, type CliProtocol } from "./protocol-metadata.js";
 
-export interface CliAdapterDescriptor {
-  readonly protocol: CliProtocol;
+export interface CliAdapterDescriptor<P extends string = CliProtocol> {
+  readonly protocol: P;
   readonly name: string;
   readonly displayName: string;
   readonly defaultBaseUrl: string;
   readonly binaryEnvVars: readonly string[];
   readonly defaultBinNames: readonly string[];
   readonly extraChildEnvKeys: readonly string[];
+  readonly extraChildEnvPrefixes?: readonly string[];
+  readonly sensitiveChildEnvKeys?: readonly string[];
   readonly credentialMode: "loopback_no_key";
   readonly supportsEffort: boolean;
   readonly supportsModelOverride: boolean;
