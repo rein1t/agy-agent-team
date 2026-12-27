@@ -23,7 +23,7 @@ const args = process.argv.slice(2);
 const log = (data) => fs.appendFileSync(path.join(__dirname, "calls.jsonl"), JSON.stringify({ ...data, env: process.env }) + "\n");
 if (args[0] === "--version") {
   log({ args });
-  console.log("codex-cli 1.0.0");
+  console.log("codex-cli 0.179.0");
   process.exit(fs.existsSync(path.join(__dirname, "fail-version")) ? 1 : 0);
 }
 if (fs.existsSync(path.join(__dirname, "exit-before-stdin"))) {
@@ -165,9 +165,11 @@ function context() {
   return { workspaceRoot: root, home: root, env };
 }
 
-function calls(): { args: string[]; input: string; cwd: string; pid: number; child: number; env: NodeJS.ProcessEnv }[] {
+// Most runtime assertions concern turns, not the cached capability preflight.
+function calls(includeVersion = false): { args: string[]; input: string; cwd: string; pid: number; child: number; env: NodeJS.ProcessEnv }[] {
   const file = join(root, "calls.jsonl");
-  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const log: ReturnType<typeof calls> = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  return includeVersion ? log : log.filter(call => call.args[0] !== "--version");
 }
 
 beforeEach(async () => {
@@ -210,7 +212,7 @@ describe("codex-cli", () => {
     expect(record.agent?.state.isStreaming).toBe(true);
     expect(record.activityState).toBe("thinking");
     expect(record.usage.totalTokens).toBe(0);
-    expect(record.codexThreadId).toBeUndefined();
+    expect(record.cliSessionId).toBeUndefined();
     expect(record.transcriptDiverged).toBe(true);
     expect((await runtime.memberTranscript(board, member_id)).entries).toEqual(tail.entries);
     expect((await runtime.memberTranscriptBefore(board, member_id, tail.latest_index)).entries).toEqual(tail.entries.slice(0, -1));
@@ -415,7 +417,7 @@ describe("codex-cli", () => {
       expect((await call("fetch"))?.models).toHaveLength(5);
       expect(await call("test")).toMatchObject({ ok: true, modelCount: 5 });
       expect(await call("save")).toMatchObject({ providers: [{ id: "codex-cli", protocol: "codex-cli" }] });
-      expect(calls().map(call => call.args)).toEqual([["--version"], ["--version"]]);
+      expect(calls(true).map(call => call.args)).toEqual([["--version"], ["--version"]]);
     } finally {
       await tools.closeBoards();
       await server.close();
@@ -433,8 +435,8 @@ describe("codex-cli", () => {
     expect(buildCodexChildEnv(env)).toEqual({ ...allowed, ...injectedHome, AGENT_TEAM_CODEX_BIN: env.AGENT_TEAM_CODEX_BIN });
     await testModelProvider(context(), "workspace", draft);
     expect((await (await testStream()("hello")).result()).stopReason).toBe("stop");
-    expect(calls()).toHaveLength(2);
-    for (const call of calls()) {
+    expect(calls(true)).toHaveLength(2);
+    for (const call of calls(true)) {
       expect(call.env).toMatchObject({ ...allowed, ...injectedHome });
       for (const key of denied) expect(call.env).not.toHaveProperty(key);
     }
@@ -656,7 +658,7 @@ describe("codex-cli", () => {
     await probeCodexBinary(env);
     const result = await (await testStream({ reasoningEffort: "max", readOnly: true }, "gpt-5.3-codex")("hello")).result();
     expect(result).toMatchObject({ stopReason: "stop" });
-    expect(calls().map(call => call.args)).toEqual([
+    expect(calls(true).map(call => call.args)).toEqual([
       ["--version"], ["exec", "--json", "-m", "gpt-5.3-codex", "-c", 'model_reasoning_effort="xhigh"', ...readOnlyArgs, "--skip-git-repo-check", "-"],
     ]);
   });
@@ -678,7 +680,7 @@ describe("codex-cli", () => {
       await expect(saveModelProvider(context(), "workspace", { ...draft, models: [{ id: modelId }] })).rejects.toThrow();
       const result = await (await testStream({}, modelId)("hello")).result();
       expect(result).toMatchObject({ stopReason: "error", errorMessage: expect.stringMatching(/modelId/u) });
-      expect(calls()).toEqual([]);
+      expect(calls(true)).toEqual([]);
       writeFileSync(join(root, ".agent-team", "models.json"), JSON.stringify({ models: { local: {
         modelId, protocol: draft.protocol, baseUrl: draft.baseUrl,
       } } }));
@@ -700,7 +702,7 @@ describe("codex-cli", () => {
       protocol: "codex-cli", status: "idle", last_summary: "finished", cost_estimable: true,
       usage: { input: 1500, cache_read: 8500, output: 500, total_tokens: 10500, cost: { total: 0 } },
     });
-    expect(record.codexThreadId).toBe("thread-42");
+    expect(record.cliSessionId).toBe("thread-42");
     expect(record.costUnmeasurable).toBe(false);
     expect(record.agent?.state.tools).toEqual([]);
     expect(record.allowedTools.length).toBeGreaterThan(0);
@@ -788,7 +790,7 @@ describe("codex-cli", () => {
     expect(models).toEqual(preset.models);
     expect(models.map(model => model.id)).toEqual(["default", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"]);
     expect(await testModelProvider(context(), "workspace", draft, undefined, request)).toEqual({ ok: true, modelCount: 5 });
-    expect(calls().map(call => call.args)).toEqual([["--version"], ["--version"]]);
+    expect(calls(true).map(call => call.args)).toEqual([["--version"], ["--version"]]);
     writeFileSync(join(root, "fail-version"), "");
     const diagnostic = { code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" } };
     await expect(testModelProvider(context(), "workspace", draft, undefined, request)).rejects.toMatchObject(diagnostic);

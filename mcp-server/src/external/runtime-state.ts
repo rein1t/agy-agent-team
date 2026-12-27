@@ -1,3 +1,4 @@
+import { isCliProtocol } from "./cli/protocol-metadata.js";
 import type * as nodeFs from "node:fs";
 import * as nodeFsp from "node:fs/promises";
 import * as path from "node:path";
@@ -111,7 +112,7 @@ export interface MemberRecord {
   config: ExternalModelConfig;
   /** Provider stream bound to the current model's credential. */
   streamFn: StreamFn;
-  codexThreadId?: string;
+  cliSessionId?: string;
   readonly rolePrompt: string;
   readonly initialMessage: string;
   readonly renderedReview?: true;
@@ -277,7 +278,7 @@ export function combineSignals(primary: AbortSignal, secondary: AbortSignal | un
 export function checkPromptSize(record: MemberRecord, text: string): void {
   if (text.length <= 128) return;
   const estimate = Math.ceil(text.length / 4);
-  const rate = record.protocol === "codex-cli" ? 0 : record.config.pricing?.input ?? 0;
+  const rate = isCliProtocol(record.protocol) ? 0 : record.config.pricing?.input ?? 0;
   const dimension = record.configuredMaxTotalTokens !== undefined && estimate >= record.configuredMaxTotalTokens
     ? "tokens" : record.configuredMaxCostUsd !== undefined && estimate * rate / 1_000_000 >= record.configuredMaxCostUsd
       ? "cost" : null;

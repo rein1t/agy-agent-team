@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isJsonObject, type ConfigScope, type JsonObject } from "../state-files.js";
 import { isLoopbackHost, requestConfiguredJson, type ConfiguredJsonRequest } from "./configured-json.js";
 import { ConfiguredJsonError } from "./provider-diagnostic.js";
-import { assertCodexModelId, assertCodexTarget, DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
+import { DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
 import {
   canonicalBase, configFiles, credentialValue, envNameMatches, envValue, fail, managedAlias, modelSettingsFields,
   nonControlText, parseBase, parseState, readState, settingsCredentials, usableKey,
@@ -11,8 +11,8 @@ import {
   MAX_KEY_LENGTH, MAX_OUTPUT_TOKENS, MAX_PROVIDERS, PROVIDER_ID, REASONING,
   type Credentials, type ProviderContext, type State, type StoredModel, type StoredProvider,
 } from "./provider-credentials.js";
-import { boundedInteger, codexCliModels, getProviderPresets, MAX_CATALOG_MODELS, type ProviderCatalogModel, type ProviderPreset, type ProviderProtocol } from "./provider-presets.js";
-import { probeCodexBinary } from "./codex-cli-adapter.js";
+import { boundedInteger, getProviderPresets, MAX_CATALOG_MODELS, type ProviderCatalogModel, type ProviderPreset, type ProviderProtocol } from "./provider-presets.js";
+import { assertCliModelId, assertCliTarget, getCliAdapter, isCliProtocol } from "./cli/registry.js";
 
 export { createModelSettingsRedactor, resolveModelProviderCredential, type ProviderContext } from "./provider-credentials.js";
 
@@ -47,8 +47,8 @@ function otherScope(scope: ConfigScope): ConfigScope {
 function parseDraft(raw: unknown): z.output<typeof draftSchema> {
   const result = draftSchema.safeParse(raw);
   if (!result.success || (result.data.clearKey && result.data.apiKey)) fail("Invalid model provider settings.");
-  if (result.data.protocol === "codex-cli" && isJsonObject(raw) && Array.isArray(raw.models)) {
-    for (const model of raw.models) assertCodexModelId(isJsonObject(model) ? model.id : undefined);
+  if (isCliProtocol(result.data.protocol) && isJsonObject(raw) && Array.isArray(raw.models)) {
+    for (const model of raw.models) assertCliModelId(result.data.protocol, isJsonObject(model) ? model.id : undefined);
   }
   return result.data;
 }
@@ -62,7 +62,7 @@ function assertPublicDraft(draft: ProviderDraft, baseUrl: string, hasSecret: (va
 }
 
 function providerCredentials(draft: z.output<typeof draftSchema>, url: URL, previous?: StoredProvider): Credentials {
-  if (draft.protocol === "codex-cli") assertCodexTarget(url.hostname, draft);
+  assertCliTarget(draft.protocol, url.hostname, draft);
   if (isLoopbackHost(url.hostname)) return {};
   const sameOrigin = previous === undefined || new URL(previous.baseUrl).origin === url.origin;
   const apiKeyEnv = draft.apiKeyEnv || undefined;
@@ -192,7 +192,7 @@ export async function saveModelProvider(context: ProviderContext, scope: ConfigS
     const aliases: string[] = [];
     const modelIds = new Set<string>();
     for (const model of selected) {
-      if (draft.protocol === "codex-cli") assertCodexModelId(model.id);
+      assertCliModelId(draft.protocol, model.id);
       const alias = model.alias ?? defaultAlias(draft.id, model.id);
       if (hasSecret(alias) || hasSecret(model.id)) fail("Credentials are not allowed in model identifiers.");
       if (occupied.has(alias.toLowerCase()) || modelIds.has(model.id)) fail("Model ID or alias collides with another configured model.");
@@ -313,9 +313,12 @@ export async function discoverModelProvider(
     if (signal?.aborted) fail("Model provider request was cancelled.");
   };
   cancelled();
-  if (draft.protocol === "codex-cli") {
-    await probeCodexBinary(context.env ?? process.env, signal);
-    return { models: codexCliModels() };
+  const adapter = getCliAdapter(draft.protocol);
+  if (adapter) {
+    const env = context.env ?? process.env;
+    if (adapter.supportsDynamicDiscovery && adapter.discoverModels) return { models: await adapter.discoverModels(env, signal) };
+    await adapter.probe(env, signal);
+    return { models: adapter.fallbackModels() };
   }
   try {
     const payload = await request(catalogUrl(url, draft.protocol), options);

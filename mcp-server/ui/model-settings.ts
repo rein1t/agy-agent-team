@@ -1,3 +1,5 @@
+import { CLI_DEFAULT_BASE_URLS, isCliProtocol } from "../src/external/cli/protocol-metadata.js";
+import { PROVIDER_PROTOCOLS as PROTOCOLS } from "../src/external/protocols.js";
 import { onLocaleChange, t, tCompact, type I18nKey, type I18nParams } from "./i18n/index.js";
 import { ZH_CN } from "./i18n/locales/zh-CN.js";
 
@@ -64,8 +66,6 @@ export interface ModelSettingsPanel {
   dispose(): void;
 }
 
-const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
-const CODEX_BASE_URL = "http://127.0.0.1/codex-cli";
 const PROTOCOL_LABELS: Record<Protocol, SettingsCopy> = {
   "codex-cli": () => t("backend.providerPreset.displayName.codex-cli"),
   "openai-completions": "OpenAI Chat Completions",
@@ -655,7 +655,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
 
   function updateCredential(target: Editor): void {
     const url = currentUrl(target.baseUrl.value);
-    const local = target.protocol.value === "codex-cli" || (!!url && loopback(url.hostname));
+    const local = isCliProtocol(target.protocol.value) || (!!url && loopback(url.hostname));
     const env = target.apiKeyEnv.value.trim();
     const stored = target.existing?.credential;
     const sameOrigin = !!url && !!target.existing && url.origin === currentUrl(target.existing.baseUrl)?.origin;
@@ -988,10 +988,11 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     baseUrl.addEventListener("input", onAddressEdit);
     baseUrl.addEventListener("change", onAddressEdit);
     protocol.addEventListener("change", () => {
-      const keyless = target.mode === "custom" && protocol.value === "codex-cli";
+      const value = protocol.value;
+      const keyless = target.mode === "custom" && isCliProtocol(value);
       if (keyless) {
         const url = currentUrl(baseUrl.value);
-        if (!url || !loopback(url.hostname)) baseUrl.value = CODEX_BASE_URL;
+        if (!url || !loopback(url.hostname)) baseUrl.value = CLI_DEFAULT_BASE_URLS[value];
         apiKeyEnv.value = "";
       }
       clearFieldIssue(target);
@@ -1428,7 +1429,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
       throw new FormIssue(() => t("modelSettings.requestEditor.copy5"), target.baseUrl);
     }
     const local = loopback(url.hostname);
-    if (protocol === "codex-cli" && !local) {
+    if (isCliProtocol(protocol) && !local) {
       throw new FormIssue(() => t("modelSettings.requestEditor.codexLoopback"), target.baseUrl);
     }
     if (url.username || url.password || baseUrl.includes("?") || baseUrl.includes("#") || /^https?:\/\/[^/?#]*@/iu.test(baseUrl) || (!local && url.protocol !== "https:")) {

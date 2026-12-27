@@ -9,9 +9,9 @@ import { resolveRuntimePolicy } from "../runtime-policy.js";
 import type { TaskBoard } from "../task-board.js";
 import { TeamError, type CompactTaskView } from "../types.js";
 import { MAX_MODEL_ALIAS_LENGTH, TURN_REASONING_EFFORTS } from "./config.js";
-import type { ExternalModelConfig, ModelRegistry, Redactor, TurnReasoningEffort, WorkspaceToolName } from "./config.js";
+import type { ExternalProtocol, ExternalModelConfig, ModelRegistry, Redactor, TurnReasoningEffort, WorkspaceToolName } from "./config.js";
 import { createExternalModel } from "./model-factory.js";
-import { createCodexStreamFn } from "./codex-cli-adapter.js";
+import { getCliAdapter, type CliAdapterDescriptor } from "./cli/registry.js";
 import { buildForkHandoff } from "./runtime-context.js";
 import type { KillResult, SpawnMemberArgs, SpawnResult, SwitchModelOptions, SwitchModelResult } from "./runtime-contracts.js";
 import type { RuntimeDelivery } from "./runtime-delivery.js";
@@ -39,16 +39,16 @@ const REVIEWER_WORKSPACE_TOOLS = new Set<WorkspaceToolName>([
   "read_file", "list_dir", "grep_search", "find_files", "git_status", "git_diff",
 ]);
 
-function codexReadOnly(
-  member: Pick<MemberRecord, "readOnly" | "reviewTaskId">, tools: readonly WorkspaceToolName[],
+function cliReadOnly(
+  adapter: CliAdapterDescriptor, member: Pick<MemberRecord, "readOnly" | "reviewTaskId">, tools: readonly WorkspaceToolName[],
 ): boolean {
   if (member.readOnly || member.reviewTaskId !== undefined) return true;
-  if (tools.includes("run_command")) return false;
-  if (tools.includes("write_file") || tools.includes("edit_file")) {
+  const shell = tools.includes("run_command");
+  if (adapter.requiresRunCommandForWrite && !shell && (tools.includes("write_file") || tools.includes("edit_file"))) {
     throw runtimeError("TEAM_INVALID_ARGUMENT",
-      "Writable Codex CLI cannot restrict shell access without run_command. Enable run_command or use read-only tools.");
+      `Writable ${adapter.name} cannot restrict shell access without run_command. Enable run_command or use read-only tools.`);
   }
-  return true;
+  return adapter.readOnlyPolicy === "unless_shell_enabled" && !shell;
 }
 
 /** How long shutdown waits for one aborted run to settle. */
@@ -337,7 +337,8 @@ export class RuntimeMembers {
     const modelCredential = registry.getApiKey(config.alias);
     const external = createExternalModel(config, modelCredential);
     const allowedTools = intersectAllowedTools(config.allowedTools, record.allowedTools);
-    if (config.protocol === "codex-cli") codexReadOnly(record, allowedTools);
+    const adapter = getCliAdapter(config.protocol);
+    if (adapter) cliReadOnly(adapter, record, allowedTools);
     // The per-model runtime policy and turn budget belong to the model, not to the
     // member: re-resolve them for the target so a switch never keeps the old model's
     // defaults (and an explicit spawn maxTurns still wins).
@@ -353,6 +354,7 @@ export class RuntimeMembers {
         : (record.readOnly ? policy.readOnlyMaxTurns : policy.defaultMaxTurns));
     const previousModelAlias = record.modelAlias;
     const previousEffort = record.turnEffort;
+    const previousProtocol = record.protocol;
     record.modelAlias = config.alias;
     record.modelId = config.modelId;
     record.protocol = config.protocol;
@@ -376,7 +378,7 @@ export class RuntimeMembers {
     record.addRedactor(redact, registry, state.redactionRules);
     // A per-member or runtime test seam keeps its fake stream; only the descriptor changes.
     agent.state.model = external.model;
-    agent.state.tools = this.bindModel(record, external);
+    agent.state.tools = this.bindModel(record, external, previousProtocol);
     const [first, ...history] = agent.state.messages;
     if (first?.role === "system") {
       agent.state.messages = [
@@ -431,7 +433,8 @@ export class RuntimeMembers {
     streamFn: StreamFn,
     registry: ModelRegistry,
   ): MemberRecord {
-    if (config.protocol === "codex-cli") codexReadOnly(request, allowedTools);
+    const adapter = getCliAdapter(config.protocol);
+    if (adapter) cliReadOnly(adapter, request, allowedTools);
     const redactors = [redact];
     const credentialChecks = [registry.containsConfiguredCredential];
     const ruleFingerprints = new Set(state.redactionRules === undefined ? [] : [state.redactionRules]);
@@ -589,19 +592,20 @@ export class RuntimeMembers {
     }
   }
 
-  private bindModel(record: MemberRecord, external: { model: Model<Api>; streamFn: StreamFn }) {
-    if (record.protocol !== "codex-cli") {
-      delete record.codexThreadId;
+  private bindModel(record: MemberRecord, external: { model: Model<Api>; streamFn: StreamFn }, previousProtocol = record.protocol) {
+    const adapter = getCliAdapter(record.protocol);
+    if (!adapter || previousProtocol !== record.protocol) delete record.cliSessionId;
+    if (!adapter) {
       record.streamFn = external.streamFn;
       return this.deps.tools.buildTools(record.state, record);
     }
-    const effectiveReadOnly = codexReadOnly(record, record.allowedTools);
-    record.streamFn = createCodexStreamFn(external.model, {
+    const effectiveReadOnly = cliReadOnly(adapter, record, record.allowedTools);
+    record.streamFn = adapter.createStreamFn(external.model, {
       cwd: record.workspacePath, env: this.deps.env, name: record.name, rolePrompt: record.rolePrompt,
       readOnly: effectiveReadOnly, allowedTools: record.allowedTools,
-      reviewer: record.reviewTaskId !== undefined, threadId: record.codexThreadId,
+      reviewer: record.reviewTaskId !== undefined, sessionId: record.cliSessionId,
       reasoningEffort: record.turnEffort, redact: record.redact,
-      onThreadId: id => { record.codexThreadId = id; },
+      onSessionId: id => { record.cliSessionId = id; },
       onActivity: (state, tool) => this.deps.noteActivity(record, state, tool),
       onModifiedFile: file => record.modifiedFiles.add(file),
       onPublishedReply: reply => record.transcript.markPublished(reply),

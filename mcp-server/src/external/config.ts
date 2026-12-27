@@ -51,6 +51,8 @@ import { join, resolve } from "node:path";
 import { TeamError } from "../types.js";
 import { createConfigParseCache, readConfigBytes, RUNTIME_POLICY_DEFAULTS, sameConfigVersion } from "../runtime-policy.js";
 import { isLoopbackHost } from "./configured-json.js";
+import { readEnvValue } from "./cli/binary.js";
+import { assertCliModelId, assertCliTarget, getCliAdapter } from "./cli/registry.js";
 import { EXTERNAL_PROTOCOLS as PROTOCOLS, type ExternalProtocol } from "./protocols.js";
 import { redactionRuleFingerprint } from "./redaction-rule-fingerprint.js";
 import { MAX_MODEL_ALIAS_LENGTH, REDACTED, redactCredentialShapes, type Redactor, type RedactionRuleObserver } from "./redaction-shapes.js";
@@ -525,35 +527,8 @@ function positiveInteger(value: unknown, field: string, where: string, max: numb
   return value;
 }
 
-/**
- * Reads one environment variable by name. On Windows the real process environment is
- * case-insensitive, but a snapshot copied into a plain object is not, so an injected
- * snapshot is searched case-insensitively there as well; an exact match always wins.
- */
-export function readEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const direct = env[name];
-  if (typeof direct === "string") return direct;
-  if (process.platform !== "win32") return undefined;
-  const wanted = name.toLowerCase();
-  for (const key of Object.keys(env)) {
-    if (key.toLowerCase() !== wanted) continue;
-    const value = env[key];
-    if (typeof value === "string") return value;
-  }
-  return undefined;
-}
-
-export function assertCodexTarget(hostname: string, credentials: { apiKey?: unknown; apiKeyEnv?: unknown }): void {
-  if (!isLoopbackHost(hostname) || credentials.apiKey !== undefined || credentials.apiKeyEnv !== undefined) {
-    fail("codex-cli requires a loopback baseUrl without apiKey or apiKeyEnv", { field: "protocol" });
-  }
-}
-
-export function assertCodexModelId(value: unknown): asserts value is string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u.test(value)) {
-    fail("Invalid codex-cli modelId: use 1–128 letters, digits, or . _ : / @ -, starting with a letter or digit.", { field: "modelId" });
-  }
-}
+export { readEnvValue } from "./cli/binary.js";
+export { assertCodexModelId, assertCodexTarget } from "./cli/adapters/codex.js";
 
 /**
  * Accepts only an absolute http(s) URL without userinfo, query or fragment and
@@ -713,10 +688,8 @@ function parseEntry(
   const protocol = protocolValue as ExternalProtocol;
 
   const { baseUrl, origin } = normalizeBaseUrl(raw.baseUrl, where);
-  if (protocol === "codex-cli") {
-    assertCodexTarget(new URL(baseUrl).hostname, raw);
-    assertCodexModelId(raw.modelId);
-  }
+  assertCliTarget(protocol, new URL(baseUrl).hostname, raw);
+  assertCliModelId(protocol, raw.modelId);
   const modelId = normalizeModelId(raw.modelId, where);
 
   let apiKeyEnv: string | undefined;
@@ -1116,9 +1089,10 @@ function providerCredentials(document: unknown): { secrets: string[]; envNames: 
   const envNames = new Set<string>();
   for (const provider of Object.values(document.providers)) {
     if (!isPlainObject(provider)) continue;
-    if (provider.protocol === "codex-cli") {
-      const { baseUrl } = normalizeBaseUrl(provider.baseUrl, "Codex CLI provider");
-      assertCodexTarget(new URL(baseUrl).hostname, provider);
+    const adapter = getCliAdapter(provider.protocol);
+    if (adapter) {
+      const { baseUrl } = normalizeBaseUrl(provider.baseUrl, `${adapter.name} provider`);
+      adapter.assertTarget(new URL(baseUrl).hostname, provider);
     }
     for (const field of PROVIDER_CREDENTIAL_FIELDS) {
       const value = provider[field];
