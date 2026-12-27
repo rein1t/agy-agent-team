@@ -7,6 +7,7 @@ import { TeamError } from "../../../types.js";
 import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
+import { CONTROL_CHARACTER, MAX_CATALOG_MODELS, type ProviderCatalogModel } from "../../provider-presets.js";
 import { conservativeRedact, redactCredentialShapes } from "../../redaction-shapes.js";
 import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { changedWorkspaceFile, CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
@@ -99,6 +100,42 @@ export async function probeAgyBinary(env: NodeJS.ProcessEnv, signal?: AbortSigna
       if (result.code === 0 && appeared && !result.oversizedLine && !signal?.aborted) return;
     }
   } catch { /* Probe diagnostics expose only fixed messages. */ }
+  if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+  throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
+}
+
+const modelArgumentPolicy: CliArgumentPolicy = {
+  commandName: CLI_NAME,
+  validate(arg, previous) {
+    if (previous !== undefined || arg !== "models") throw new Error("Invalid AGY CLI discovery argument.");
+  },
+};
+
+export async function discoverAgyModels(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProviderCatalogModel[]> {
+  const timeout = AbortSignal.timeout(10_000);
+  const models: ProviderCatalogModel[] = agyCliModels();
+  const seen = new Set(models.map(({ id }) => id));
+  try {
+    const file = resolveAgyBinary(env);
+    if (file && !isCommandShim(file)) {
+      const result = await runCliProcess({
+        file, cwd: process.cwd(), args: ["models"], env: buildAgyChildEnv(env), argumentPolicy: modelArgumentPolicy,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout, prompt: "", diagnosticName: CLI_NAME,
+        onLine(line) {
+          if (models.length >= MAX_CATALOG_MODELS) return;
+          const [rawId, rawLabel] = line.replace(/\r$/u, "").split("\t", 2);
+          if (rawLabel === undefined) return;
+          const id = rawId?.trim();
+          try { assertAgyModelId(id); } catch { return; }
+          if (seen.has(id)) return;
+          seen.add(id);
+          const label = CONTROL_CHARACTER.test(rawLabel) ? "" : rawLabel.trim();
+          models.push({ id, ...(label ? { label } : {}), contextWindow: id.startsWith("gemini-") ? 1_000_000 : 200_000, maxTokens: 32_768 });
+        },
+      });
+      if (result.code === 0 && !result.oversizedLine && !signal?.aborted && !timeout.aborted) return models;
+    }
+  } catch { /* Discovery diagnostics expose only fixed messages. */ }
   if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
   throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
 }
@@ -256,7 +293,8 @@ function createAgyCliStreamFn(model: Model<Api>, member: CliMember): StreamFn {
 export const agyAdapter = {
   protocol: PROTOCOL, name: CLI_NAME, displayName: AGY_CLI_DISPLAY_NAME, defaultBaseUrl: AGY_CLI_DEFAULT_BASE_URL,
   binaryEnvVars: BINARY_ENV_VARS, defaultBinNames: binarySpec.defaultBinNames, extraChildEnvKeys: BINARY_ENV_VARS,
-  credentialMode: "loopback_no_key", supportsEffort: true, supportsModelOverride: true, supportsDynamicDiscovery: false,
+  credentialMode: "loopback_no_key", supportsEffort: true, supportsModelOverride: true, supportsDynamicDiscovery: true,
   requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled", fallbackModels: agyCliModels,
+  discoverModels: discoverAgyModels,
   probe: probeAgyBinary, createStreamFn: createAgyCliStreamFn, assertModelId: assertAgyModelId, assertTarget: assertAgyTarget,
 } satisfies CliAdapterDescriptor;

@@ -71,6 +71,36 @@ it("kills a stalled --version probe on its five-second timeout", async () => {
   await expect(adapter.probe({ ...process.env, [BIN]: file })).rejects.toMatchObject({ category: "timeout" });
 });
 
+it("discovers AGY models from stdout TSV, skipping noise and bounding the catalog", async () => {
+  const rows = ["Fetching available models...", "--bad\tInvalid", "default\tDuplicate default", "gemini-fixture\t Gemini Fixture  ",
+    "gemini-fixture\tDuplicate", "other-model\tOther Model", "model-with-control\tBad\u000b", ...Array.from({ length: 300 }, (_, i) => `m-${i}\tExtra`)];
+  fake(`if (process.argv.slice(2).join() !== "models" || fs.readFileSync(0, "utf8")) process.exit(1);
+    console.error("not-a-model\\tIgnore stderr"); console.log(${JSON.stringify(rows.join("\r\n"))});`);
+  const models = await adapter.discoverModels({ ...process.env, [BIN]: file });
+  expect(models.slice(0, 4)).toEqual([
+    ...adapter.fallbackModels(), { id: "gemini-fixture", label: "Gemini Fixture", contextWindow: 1_000_000, maxTokens: 32_768 },
+    { id: "other-model", label: "Other Model", contextWindow: 200_000, maxTokens: 32_768 },
+    { id: "model-with-control", contextWindow: 200_000, maxTokens: 32_768 },
+  ]);
+  expect(models).toHaveLength(256);
+  expect(models.at(-1)?.id).toBe("m-251");
+});
+
+it("rejects AGY shims and reports safe discovery failures, timeout and cancellation", async () => {
+  const env = { ...process.env, [BIN]: file };
+  for (const ext of [".cmd", ".bat"]) {
+    const shim = join(root, "agy" + ext);
+    writeFileSync(shim, "@echo would-be-shim"); chmodSync(shim, 0o755);
+    await expect(adapter.discoverModels({ ...env, [BIN]: shim })).rejects.toMatchObject({ category: "cli_unavailable" });
+  }
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "cli_unavailable" });
+  fake('console.error("private detail"); process.exit(9);');
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "cli_unavailable", message: expect.not.stringContaining("private detail") });
+  await expect(adapter.discoverModels(env, AbortSignal.abort("private detail"))).rejects.toMatchObject({ code: "TEAM_INVALID_ARGUMENT" });
+  fake("setInterval(() => {}, 1000);");
+  await expect(adapter.discoverModels(env)).rejects.toMatchObject({ category: "timeout" });
+});
+
 it("validates target, model IDs, and fallback models", async () => {
   for (const host of ["127.0.0.1", "localhost", "[::1]"]) expect(() => adapter.assertTarget(host, {})).not.toThrow();
   expect(() => adapter.assertTarget("example.test", {})).toThrow(TeamError);
@@ -79,7 +109,7 @@ it("validates target, model IDs, and fallback models", async () => {
   expect(() => adapter.assertModelId("provider/model@revision:1.2-3")).not.toThrow();
   for (const id of [null, "", "-f", "bad id", "model&command", "a".repeat(129)]) expect(() => adapter.assertModelId(id)).toThrow(TeamError);
   expect((await run({}, undefined, { ...model, id: "--unsafe" })).message.errorMessage).toContain("modelId");
-  expect(adapter.fallbackModels().map(({ id }) => id)).toEqual(["default", "gemini-3-pro", "gemini-3-flash", "claude-sonnet-4-6", "claude-opus-4-6"]);
+  expect(adapter.fallbackModels().map(({ id }) => id)).toEqual(["default"]);
 });
 
 it("builds exact fresh writable and resumed read-only arguments", () => {

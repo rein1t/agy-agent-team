@@ -161,13 +161,22 @@ const modelCategory = "backend.providerPreset.category.chinese";
 const webName = "backend.webConfig.displayName.bocha";
 const customName = "私有服务 / custom provider";
 
-it("updates model names, categories and editor copy in place without touching draft values", async () => {
+it("updates grouped model preset names and editor copy in place without touching draft values", async () => {
   const { root, element, doc } = mount();
   const preset = { id: "hunyuan", protocol: "openai-completions", baseUrl: "https://example.org/v1", models: [],
     displayName: "腾讯混元", displayName_i18n: descriptor(modelName), category: "国产模型", category_i18n: descriptor(modelCategory) };
+  const cli = { id: "opencode-cli", protocol: "opencode-cli", baseUrl: "http://127.0.0.1/opencode-cli", models: [],
+    displayName: "OpenCode CLI (本地)", displayName_i18n: descriptor("backend.providerPreset.displayName.opencode-cli") };
+  const localByCategory = { id: "vllm", protocol: "openai-completions", baseUrl: "http://127.0.0.1:8000/v1", models: [],
+    displayName: "vLLM (本地)", category: "本地推理" };
+  const localByKey = { ...localByCategory, id: "ollama", displayName: "Ollama (本地)", category: undefined,
+    category_i18n: descriptor("backend.providerPreset.category.local") };
+  const cloud = { ...preset, id: "zhipu-cn", displayName: "智谱 GLM (国内)",
+    displayName_i18n: descriptor("backend.providerPreset.displayName.zhipu-cn") };
   let finishProbe!: (result: Record<string, unknown>) => void;
   const probe = new Promise<Record<string, unknown>>(resolve => { finishProbe = resolve; });
-  const call = vi.fn((name: string) => name === "team_ui_models_test" ? probe : Promise.resolve({ legacyCount: 0, presets: [preset], providers: [
+  const call = vi.fn((name: string) => name === "team_ui_models_test" ? probe : Promise.resolve({ legacyCount: 0,
+    presets: [localByCategory, cloud, cli, preset, localByKey], providers: [
     { ...preset, credential: { configured: false }, presetId: preset.id },
     { ...preset, id: "custom", displayName: customName, displayName_i18n: undefined, credential: { configured: false }, models: [{ id: "sample-model" }] },
   ] }));
@@ -181,9 +190,20 @@ it("updates model names, categories and editor copy in place without touching dr
   const editor = root.querySelector(".ms-editor")!;
   const disclosure = editor.querySelector("details")!;
   const input = editor.querySelector('input[type="password"]')!;
-  const presetOption = editor.querySelector("[data-provider-preset]")!.children[0]!;
+  const select = editor.querySelector("[data-provider-preset]")!;
+  const [localGroup, cloudGroup] = select.querySelectorAll("optgroup");
+  expect(select.children).toEqual([localGroup, cloudGroup]);
+  expect(localGroup!.getAttribute("label")).toBe("本地");
+  expect(cloudGroup!.getAttribute("label")).toBe("云端");
+  expect(localGroup!.children.map(({ value }) => value)).toEqual(["ollama", "opencode-cli", "vllm"]);
+  expect(cloudGroup!.children.map(({ value }) => value)).toEqual(["hunyuan", "zhipu-cn"]);
+  const [presetOption, regionOption] = cloudGroup!.children;
+  const cliOption = localGroup!.children[1]!;
   const testButton = button(editor, "modelSettings.openEditor.testButton");
-  expect(presetOption.textContent).toBe(`${settings.t(modelName)} · ${settings.t(modelCategory)}`);
+  expect(select.value).toBe("hunyuan");
+  expect(presetOption!.textContent).toBe(settings.t(modelName));
+  expect(regionOption!.textContent).toBe("智谱 GLM (国内)");
+  expect(cliOption.textContent).toBe("OpenCode CLI (本地)");
   input.value = "unsaved-test-value";
   disclosure.open = true;
   testButton.click();
@@ -194,7 +214,16 @@ it("updates model names, categories and editor copy in place without touching dr
   expect(disclosure.open).toBe(true);
   expect(doc.activeElement).toBe(input);
   expect(input.value).toBe("unsaved-test-value");
-  expect(presetOption.textContent).toBe("Tencent Hunyuan · Chinese Models");
+  expect(editor.querySelector("[data-provider-preset]")).toBe(select);
+  expect(select.value).toBe("hunyuan");
+  expect(select.children[0]).toBe(localGroup);
+  expect(select.children[1]).toBe(cloudGroup);
+  expect(cloudGroup!.children[0]).toBe(presetOption);
+  expect(localGroup!.getAttribute("label")).toBe("Local");
+  expect(cloudGroup!.getAttribute("label")).toBe("Cloud");
+  expect(presetOption!.textContent).toBe("Tencent Hunyuan");
+  expect(regionOption!.textContent).toBe("Zhipu GLM (China)");
+  expect(cliOption.textContent).toBe("OpenCode CLI (Local)");
   expect(testButton.textContent).toBe(settings.t("modelSettings.openEditor.testButton"));
   expect(root.textContent).toContain(customName);
   expect(call).toHaveBeenCalledTimes(2);
@@ -215,6 +244,38 @@ it("updates model names, categories and editor copy in place without touching dr
   expect(nameInput.value).toBe("Unsaved custom name");
   expect(doc.activeElement).toBe(nameInput);
   expect(root.textContent).toContain(customName);
+});
+
+it.each([
+  { id: "codex-cli", protocol: "codex-cli", name: "Codex CLI", group: "Local", baseUrl: "http://127.0.0.1/codex-cli" },
+  { id: "agy-cli", protocol: "agy-cli", name: "AGY CLI", group: "Local", baseUrl: "http://127.0.0.1/agy-cli" },
+  { id: "openai", protocol: "openai-responses", name: "OpenAI", group: "Cloud", baseUrl: "https://api.openai.com/v1" },
+])("keeps the sole $id preset selected and focused when the locale changes", async ({ id, protocol, name, group, baseUrl }) => {
+  const { root, element, doc } = mount();
+  const local = group === "Local";
+  const preset = { id, protocol, baseUrl, models: [], displayName: local ? `${name} (本地)` : name,
+    displayName_i18n: local ? descriptor(`backend.providerPreset.displayName.${id}`) : undefined };
+  const panel = settings.createModelSettingsPanel(element, async () => ({ legacyCount: 0, presets: [preset], providers: [] }));
+  disposers.push(() => panel.dispose());
+  panel.update("global", true, "board");
+  await setImmediate();
+  button(root, "modelSettings.createModelSettingsPanel.add").click();
+  const select = root.querySelector("[data-provider-preset]")!;
+  const [optgroup] = select.children;
+  const [option] = optgroup!.children;
+  expect(select.children).toHaveLength(1);
+  expect(optgroup!.tag).toBe("optgroup");
+  expect(optgroup!.getAttribute("label")).toBe(local ? "本地" : "云端");
+  expect(option!.textContent).toBe(preset.displayName);
+  select.focus();
+  settings.setLocale("en");
+  expect(doc.activeElement).toBe(select);
+  expect(select.value).toBe(id);
+  expect(root.querySelector("[data-provider-preset]")).toBe(select);
+  expect(select.children[0]).toBe(optgroup);
+  expect(optgroup!.children[0]).toBe(option);
+  expect(optgroup!.getAttribute("label")).toBe(group);
+  expect(option!.textContent).toBe(local ? `${name} (Local)` : name);
 });
 
 it("keeps Web route and provider form drafts while translating descriptor-backed display copy", async () => {

@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream, normalizeContext, type Message } from "@earendil-works/pi-ai";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { discoverCodexModels } from "../src/external/cli/adapters/codex.js";
 import { buildCodexChildEnv, buildCodexCliArgs, createCodexStreamFn, probeCodexBinary, resolveCodexBinary } from "../src/external/codex-cli-adapter.js";
 import { loadModelRegistry } from "../src/external/config.js";
 import { createExternalModel } from "../src/external/model-factory.js";
@@ -147,7 +148,7 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage }));
 
 const allowedTools = ["read_file", "edit_file", "run_command"] as const;
 const draft: ProviderDraft = {
-  id: "codex-cli", displayName: "Codex CLI (本地订阅)", protocol: "codex-cli", baseUrl: "http://127.0.0.1/codex-cli",
+  id: "codex-cli", displayName: "Codex CLI (本地)", protocol: "codex-cli", baseUrl: "http://127.0.0.1/codex-cli",
   models: [{ id: "default", alias: "local", contextWindow: 256, maxTokens: 64, allowedTools: [...allowedTools] },
     { id: "limited", alias: "limited", allowedTools: ["read_file", "edit_file"] },
     { id: "gpt-5.3-codex", alias: "high", reasoningEffort: "high" }],
@@ -405,6 +406,9 @@ describe("codex-cli", () => {
 
   it("accepts fetch, test and save through the MCP app's bound model settings dispatch", async () => {
     for (const key of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]) vi.stubEnv(key, root);
+    const defaultCodexHome = join(root, ".codex");
+    mkdirSync(defaultCodexHome);
+    writeFileSync(join(defaultCodexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "cached-model", visibility: "list" }] }));
     const server = new Server({ name: "codex-settings", version: "1" });
     vi.spyOn(server, "getClientCapabilities").mockReturnValue({ extensions: { "io.modelcontextprotocol/ui": {} } });
     const tools = createToolContext(server, false);
@@ -414,8 +418,8 @@ describe("codex-cli", () => {
       const opened = await dispatchUiTool("team_ui_open", { workspace_root: root }, signal);
       const args = { scope: "workspace", view_token: opened._meta?.view_token, draft };
       const call = async (action: string) => (await dispatchUiTool("team_ui_models_" + action, args, signal)).structuredContent;
-      expect((await call("fetch"))?.models).toHaveLength(5);
-      expect(await call("test")).toMatchObject({ ok: true, modelCount: 5 });
+      expect((await call("fetch"))?.models).toMatchObject([{ id: "default" }, { id: "cached-model" }]);
+      expect(await call("test")).toMatchObject({ ok: true, modelCount: 2 });
       expect(await call("save")).toMatchObject({ providers: [{ id: "codex-cli", protocol: "codex-cli" }] });
       expect(calls(true).map(call => call.args)).toEqual([["--version"], ["--version"]]);
     } finally {
@@ -786,10 +790,11 @@ describe("codex-cli", () => {
     const preset = listModelProviders(context(), "workspace").presets.find(row => row.id === "codex-cli")!;
     expect(preset).toMatchObject({ displayName: draft.displayName, protocol: draft.protocol, baseUrl: draft.baseUrl });
     expect(preset.apiKeyEnv).toBeUndefined();
+    env.CODEX_HOME = root;
     const { models } = await discoverModelProvider(context(), "workspace", draft, undefined, request);
     expect(models).toEqual(preset.models);
-    expect(models.map(model => model.id)).toEqual(["default", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"]);
-    expect(await testModelProvider(context(), "workspace", draft, undefined, request)).toEqual({ ok: true, modelCount: 5 });
+    expect(models.map(model => model.id)).toEqual(["default"]);
+    expect(await testModelProvider(context(), "workspace", draft, undefined, request)).toEqual({ ok: true, modelCount: 1 });
     expect(calls(true).map(call => call.args)).toEqual([["--version"], ["--version"]]);
     writeFileSync(join(root, "fail-version"), "");
     const diagnostic = { code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" } };
@@ -797,6 +802,72 @@ describe("codex-cli", () => {
     env.AGENT_TEAM_CODEX_BIN = join(root, "absent");
     await expect(discoverModelProvider(context(), "workspace", draft, undefined, request)).rejects.toMatchObject(diagnostic);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("maps Codex cache rows, preferring listed models and dropping hidden or invalid rows", async () => {
+    env.CODEX_HOME = root;
+    writeFileSync(join(root, "models_cache.json"), JSON.stringify({ models: [
+      { slug: "gpt-cached", display_name: "Non-listed duplicate" },
+      { slug: "--bad", visibility: "list" }, { slug: "hidden", visibility: "hide" }, { slug: "default" }, null,
+      { slug: "gpt-cached", display_name: "GPT Cached", visibility: "list", context_window: 500_000, default_reasoning_level: "medium" },
+      { slug: "gpt-other", context_window: 12_000_000, default_reasoning_level: "unknown" },
+      { slug: "gpt-max", default_reasoning_level: "max" },
+    ] }));
+    expect((await discoverModelProvider(context(), "workspace", draft)).models).toEqual([
+      { id: "default", label: "Inherit ~/.codex/config.toml", contextWindow: 200_000, maxTokens: 32_768 },
+      { id: "gpt-cached", label: "GPT Cached", contextWindow: 500_000, reasoningEffort: "medium" },
+      { id: "gpt-other" }, { id: "gpt-max", reasoningEffort: "max" },
+    ]);
+    expect(calls(true).map(call => call.args)).toEqual([["--version"]]);
+  });
+
+  it("falls back for malformed, oversized or multiply linked Codex cache files", async () => {
+    env.CODEX_HOME = root;
+    const cacheFile = join(root, "models_cache.json");
+    const catalogIds = async () => (await discoverModelProvider(context(), "workspace", draft)).models.map(({ id }) => id);
+    writeFileSync(cacheFile, "{not JSON}");
+    expect(await catalogIds()).toEqual(["default"]);
+    writeFileSync(cacheFile, JSON.stringify({ models: [{ slug: "must-not-read" }] }));
+    const hardlink = join(root, "hardlink.json");
+    linkSync(cacheFile, hardlink);
+    expect(await catalogIds()).toEqual(["default"]);
+    rmSync(hardlink);
+    // Keep the oversized cache valid JSON using trailing whitespace.
+    const extraBytes = 2 * 1024 * 1024 + 1 - readFileSync(cacheFile).length;
+    const payload = readFileSync(cacheFile, "utf8");
+    writeFileSync(cacheFile, payload + " ".repeat(extraBytes));
+    expect(await catalogIds()).toEqual(["default"]);
+  });
+
+  it("falls back for a symlinked Codex cache file", async ({ skip }) => {
+    env.CODEX_HOME = root;
+    const target = join(root, "target.json");
+    writeFileSync(target, JSON.stringify({ models: [{ slug: "must-not-read" }] }));
+    try {
+      symlinkSync(target, join(root, "models_cache.json"), "file");
+    } catch (error) {
+      if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      skip("File symlinks are unavailable on this host.");
+      return;
+    }
+    expect((await discoverModelProvider(context(), "workspace", draft)).models.map(({ id }) => id)).toEqual(["default"]);
+  });
+
+  it.runIf(process.platform === "win32")("accepts a junction for CODEX_HOME but rejects a junction at models_cache.json", async () => {
+    const targetDir = join(root, "cache-target");
+    mkdirSync(targetDir);
+    writeFileSync(join(targetDir, "models_cache.json"), JSON.stringify({ models: [{ slug: "junction-model", visibility: "list" }] }));
+
+    const junctionHome = join(root, "junction-home");
+    symlinkSync(targetDir, junctionHome, "junction");
+    const redirected = await discoverCodexModels({ ...env, CODEX_HOME: junctionHome });
+    expect(redirected.map(({ id }) => id)).toEqual(["default", "junction-model"]);
+
+    const regularHome = join(root, "regular-home");
+    mkdirSync(regularHome);
+    symlinkSync(targetDir, join(regularHome, "models_cache.json"), "junction");
+    const rejected = await discoverCodexModels({ ...env, CODEX_HOME: regularHome });
+    expect(rejected.map(({ id }) => id)).toEqual(["default"]);
   });
 
   it("resolves explicit binaries, falls back on stale COMMANDCODEX_CODEX_BIN, and respects an ancestor Git checkout", () => {

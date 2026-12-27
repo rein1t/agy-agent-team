@@ -759,12 +759,19 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     const preset = el("select", "ms-input");
     preset.dataset.providerPreset = "";
     const presetIds = [...new Set([...presets.keys(), ...(existing?.presetId ? [existing.presetId] : [])])].sort();
+    const localPresets = el("optgroup");
+    const cloudPresets = el("optgroup");
+    bindSettingsCopy(localPresets, "label", () => t("modelSettings.presetGroup.local"));
+    bindSettingsCopy(cloudPresets, "label", () => t("modelSettings.presetGroup.cloud"));
     for (const id of presetIds) {
       const entry = presets.get(id);
-      preset.append(option(id, entry ? () => {
-        const category = settingsDescriptorText(entry.category_i18n, entry.category ?? "");
-        return category ? `${providerName(entry)} · ${category}` : providerName(entry);
-      } : id));
+      const localCategory = "backend.providerPreset.category.local";
+      const isLocal = record(entry?.category_i18n)?.key === localCategory ||
+        entry?.category === ZH_CN[localCategory] || isCliProtocol(entry?.protocol ?? existing?.protocol);
+      (isLocal ? localPresets : cloudPresets).append(option(id, entry ? () => providerName(entry) : id));
+    }
+    for (const group of [localPresets, cloudPresets]) {
+      if (group.children.length) preset.append(group);
     }
     preset.value = existing?.presetId ?? presetIds[0] ?? "";
     presetMode.disabled = !presetIds.length;

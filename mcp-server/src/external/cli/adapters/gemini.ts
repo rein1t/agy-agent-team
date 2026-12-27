@@ -5,6 +5,7 @@ import { TeamError } from "../../../types.js";
 import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
+import { boundedInteger, MAX_CATALOG_MODELS, MAX_CONTEXT_WINDOW, MAX_OUTPUT_TOKENS, type ProviderCatalogModel } from "../../provider-presets.js";
 import { conservativeRedact, redactCredentialShapes, REDACTED } from "../../redaction-shapes.js";
 import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { changedWorkspaceFile, CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
@@ -40,7 +41,11 @@ export function resolveGeminiBinary(env: NodeJS.ProcessEnv): string | undefined 
 }
 
 export function buildGeminiChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return buildCliChildEnv(env, EXTRA_CHILD_ENV, EXTRA_CHILD_PREFIXES);
+  const child = buildCliChildEnv(env, EXTRA_CHILD_ENV, EXTRA_CHILD_PREFIXES);
+  // Agent Team has already authorized this workspace. Without this, headless
+  // Gemini can reject a new worktree or silently replace plan mode.
+  child.GEMINI_CLI_TRUST_WORKSPACE = "true";
+  return child;
 }
 
 function assertGeminiTarget(hostname: string, credentials: { apiKey?: unknown; apiKeyEnv?: unknown }): void {
@@ -92,6 +97,60 @@ export async function probeGeminiBinary(env: NodeJS.ProcessEnv, signal?: AbortSi
   } catch { /* Probe diagnostics expose only fixed messages. */ }
   if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
   throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
+}
+
+const modelArgumentPolicy: CliArgumentPolicy = {
+  commandName: CLI_NAME,
+  validate(arg, previous) {
+    const expected = previous === undefined ? "models" : previous === "models" ? "-o" : previous === "-o" ? "json" : undefined;
+    if (arg !== expected) throw new Error("Invalid Gemini CLI discovery argument.");
+  },
+};
+
+export async function discoverGeminiModels(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProviderCatalogModel[]> {
+  const timeout = AbortSignal.timeout(10_000);
+  const lines: string[] = [];
+  let bytes = 0;
+  let succeeded = false;
+  try {
+    const file = resolveGeminiBinary(env);
+    if (file) {
+      const result = await runCliProcess({
+        file, cwd: process.cwd(), args: ["models", "-o", "json"], env: buildGeminiChildEnv(env), argumentPolicy: modelArgumentPolicy,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout, prompt: "", diagnosticName: CLI_NAME,
+        onLine(line) {
+          bytes += Buffer.byteLength(line) + 1;
+          if (bytes > 2 * 1024 * 1024) throw new Error("Gemini CLI discovery output is too large.");
+          lines.push(line);
+        },
+      });
+      succeeded = result.code === 0 && !result.oversizedLine;
+    }
+  } catch { /* Discovery diagnostics expose only fixed messages. */ }
+  if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+  if (!succeeded || timeout.aborted) throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
+
+  const models: ProviderCatalogModel[] = geminiCliModels();
+  let rows: unknown;
+  try { rows = JSON.parse(lines.join("\n").trim()); } catch { return models; }
+  if (!Array.isArray(rows)) return models;
+  const seen = new Set(models.map(({ id }) => id));
+  for (const row of rows) {
+    if (models.length >= MAX_CATALOG_MODELS) break;
+    if (!isJsonObject(row)) continue;
+    const id = row.modelId ?? row.id;
+    try { assertGeminiModelId(id); } catch { continue; }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = row.displayName ?? row.name;
+    const limits = isJsonObject(row.contextLimits) ? row.contextLimits : {};
+    const contextWindow = boundedInteger(limits.inputTokens, MAX_CONTEXT_WINDOW);
+    const maxTokens = boundedInteger(limits.outputTokens, Math.min(MAX_OUTPUT_TOKENS, contextWindow ?? MAX_OUTPUT_TOKENS));
+    models.push({ id, ...(typeof label === "string" ? { label } : {}),
+      ...(contextWindow === undefined ? {} : { contextWindow }), ...(maxTokens === undefined ? {} : { maxTokens }),
+    });
+  }
+  return models;
 }
 
 function toolFailure(event: JsonObject): boolean {
@@ -225,7 +284,8 @@ export const geminiAdapter = {
   protocol: PROTOCOL, name: CLI_NAME, displayName: GEMINI_CLI_DISPLAY_NAME, defaultBaseUrl: GEMINI_CLI_DEFAULT_BASE_URL,
   binaryEnvVars: BINARY_ENV_VARS, defaultBinNames: binarySpec.defaultBinNames,
   extraChildEnvKeys: EXTRA_CHILD_ENV, extraChildEnvPrefixes: EXTRA_CHILD_PREFIXES, sensitiveChildEnvKeys: SENSITIVE_CHILD_ENV,
-  credentialMode: "loopback_no_key", supportsEffort: false, supportsModelOverride: true, supportsDynamicDiscovery: false,
+  credentialMode: "loopback_no_key", supportsEffort: false, supportsModelOverride: true, supportsDynamicDiscovery: true,
   requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled", fallbackModels: geminiCliModels,
+  discoverModels: discoverGeminiModels,
   probe: probeGeminiBinary, createStreamFn: createGeminiCliStreamFn, assertModelId: assertGeminiModelId, assertTarget: assertGeminiTarget,
 } satisfies CliAdapterDescriptor;

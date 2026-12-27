@@ -1,4 +1,5 @@
-import { existsSync, readdirSync } from "node:fs";
+import { constants, existsSync, readdirSync } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
@@ -8,6 +9,7 @@ import { TeamError } from "../../../types.js";
 import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
+import { boundedInteger, MAX_CATALOG_MODELS, MAX_CONTEXT_WINDOW, type ProviderCatalogModel } from "../../provider-presets.js";
 import { assertCliArguments, candidateStat, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { changedWorkspaceFile, CliTurnSession, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
@@ -182,6 +184,71 @@ export async function probeCodexBinary(env: NodeJS.ProcessEnv, signal?: AbortSig
   throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
 }
 
+const MAX_CACHE_BYTES = 2 * 1024 * 1024;
+const CACHE_NAME = "models_cache.json";
+const CACHE_REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ReasoningEffort[];
+
+async function readCodexModelsCache(env: NodeJS.ProcessEnv): Promise<unknown> {
+  try {
+    const configured = readEnvValue(env, "CODEX_HOME");
+    const windows = process.platform === "win32";
+    const fullyQualified = configured && path.isAbsolute(configured) && !configured.includes("\0")
+      && (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^?.\\/])/iu.test(configured));
+    const home = fullyQualified ? configured : path.join(homedir(), ".codex");
+    const file = path.join(home, CACHE_NAME);
+    const before = await lstat(file, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > MAX_CACHE_BYTES) return;
+    // Windows lacks O_NOFOLLOW. Also check for file path redirection beyond
+    // what lstat recognizes as symbolic links (allowing a redirected home).
+    if (windows && path.relative(path.join(await realpath(home), CACHE_NAME), await realpath(file))) return;
+    const flags = constants.O_RDONLY | (windows ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await open(file, flags);
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev || opened.ino !== before.ino
+        || opened.size !== before.size) return;
+      // Never read beyond the checked size, even if the cache grows after stat.
+      const bytes = Buffer.alloc(Number(opened.size));
+      for (let offset = 0; offset < bytes.length;) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) return;
+        offset += bytesRead;
+      }
+      const after = await handle.stat({ bigint: true });
+      if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs || after.nlink !== 1n) return;
+      return JSON.parse(bytes.toString("utf8")) as unknown;
+    } finally {
+      await handle.close();
+    }
+  } catch { /* A missing, unsafe or stale cache does not prevent using Codex. */ }
+}
+
+export async function discoverCodexModels(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProviderCatalogModel[]> {
+  await probeCodexBinary(env, signal);
+  const cache = await readCodexModelsCache(env);
+  if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+  const models: ProviderCatalogModel[] = codexCliModels();
+  if (!isJsonObject(cache) || !Array.isArray(cache.models)) return models;
+  const seen = new Set(models.map(({ id }) => id));
+  // Prefer explicitly listed entries for duplicates and the catalog limit.
+  for (const listed of [true, false]) {
+    for (const row of cache.models) {
+      if (models.length >= MAX_CATALOG_MODELS) return models;
+      if (!isJsonObject(row) || row.visibility === "hide" || (row.visibility === "list") !== listed) continue;
+      const id = row.slug;
+      try { assertCodexModelId(id); } catch { continue; }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const contextWindow = boundedInteger(row.context_window, MAX_CONTEXT_WINDOW);
+      const reasoningEffort = CACHE_REASONING_LEVELS.find(effort => effort === row.default_reasoning_level);
+      models.push({ id, ...(typeof row.display_name === "string" ? { label: row.display_name } : {}),
+        ...(contextWindow === undefined ? {} : { contextWindow }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      });
+    }
+  }
+  return models;
+}
+
 function codexTool(item: JsonObject, toolType: string, done: boolean, failed: boolean, cwd: string): CliToolEvent | undefined {
   const tool: CliToolEvent = { kind: "tool", toolType, ...(typeof item.id === "string" ? { id: item.id } : {}) };
   switch (toolType) {
@@ -315,10 +382,11 @@ export const codexAdapter = {
   credentialMode: "loopback_no_key",
   supportsEffort: true,
   supportsModelOverride: true,
-  supportsDynamicDiscovery: false,
+  supportsDynamicDiscovery: true,
   requiresRunCommandForWrite: true,
   readOnlyPolicy: "unless_shell_enabled",
   fallbackModels: codexCliModels,
+  discoverModels: discoverCodexModels,
   probe: probeCodexBinary,
   createStreamFn: createCodexCliStreamFn,
   assertModelId: assertCodexModelId,

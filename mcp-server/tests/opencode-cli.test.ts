@@ -58,7 +58,7 @@ async function run(member: CliMember, options?: { signal?: AbortSignal; reasonin
 describe("OpenCode CLI configuration", () => {
   it("advertises its local inherited default and CLI capabilities", () => {
     expect(opencodeAdapter).toMatchObject({ protocol: "opencode-cli", displayName: "OpenCode CLI (本地)",
-      credentialMode: "loopback_no_key", supportsEffort: true, supportsModelOverride: true, supportsDynamicDiscovery: false,
+      credentialMode: "loopback_no_key", supportsEffort: true, supportsModelOverride: true, supportsDynamicDiscovery: true,
       requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled" });
     expect(opencodeAdapter.fallbackModels()).toEqual([{ id: "default", label: "Inherit OpenCode default", contextWindow: 200_000, maxTokens: 32_768 }]);
   });
@@ -123,6 +123,31 @@ describe("OpenCode CLI configuration", () => {
     const error = await probeOpencodeBinary(env, controller.signal).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(TeamError);
     expect(error).not.toBeInstanceOf(ConfiguredJsonError);
+  });
+});
+
+describe("OpenCode CLI model discovery", () => {
+  it("reads verbose blocks and plain IDs, skips invalid IDs and ignores nonpositive limits", async () => {
+    const { env, invocation } = fixture({ events: [
+      "Loading models...", "-bad/model", "provider/model", JSON.stringify({ name: "Model", limit: { context: 200_000, output: 32_000 }, capabilities: { reasoning: true } }, null, 2),
+      "provider/model", { name: "Duplicate" }, "custom/unknown", { name: "Custom", limit: { context: 0, output: 4096 } },
+      "custom/bad-metadata", "{bad JSON", "custom/plain", "bad id/invalid",
+    ], stderr: "provider/only-on-stderr" });
+    await expect(opencodeAdapter.discoverModels(env)).resolves.toEqual([
+      ...opencodeAdapter.fallbackModels(), { id: "provider/model", label: "Model", contextWindow: 200_000, maxTokens: 32_000 },
+      { id: "custom/unknown", label: "Custom", maxTokens: 4096 }, { id: "custom/bad-metadata" }, { id: "custom/plain" },
+    ]);
+    expect(invocation()).toMatchObject({ args: ["models", "--pure", "--verbose"], stdin: "" });
+  });
+
+  it("keeps OpenCode discovery failure, timeout and cancellation diagnostics fixed", async () => {
+    const { env } = fixture({ events: [], stderr: "private detail", body: "process.exitCode = 9;" });
+    await expect(opencodeAdapter.discoverModels({ ...env, AGENT_TEAM_OPENCODE_BIN: join(root, "missing.exe") }))
+      .rejects.toMatchObject({ category: "cli_unavailable" });
+    await expect(opencodeAdapter.discoverModels(env)).rejects.toMatchObject({ category: "cli_unavailable", message: expect.not.stringContaining("private detail") });
+    await expect(opencodeAdapter.discoverModels(env, AbortSignal.abort("private detail"))).rejects.toMatchObject({ code: "TEAM_INVALID_ARGUMENT" });
+    fixture({ events: [], body: "setInterval(() => {}, 1000);" });
+    await expect(opencodeAdapter.discoverModels(env)).rejects.toMatchObject({ category: "timeout" });
   });
 });
 
