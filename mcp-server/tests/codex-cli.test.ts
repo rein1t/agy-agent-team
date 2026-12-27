@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream, normalizeContext, type Message } from "@earendil-works/pi-ai";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodexChildEnv, buildCodexCliArgs, createCodexStreamFn, resolveCodexBinary } from "../src/external/codex-cli-adapter.js";
+import { buildCodexChildEnv, buildCodexCliArgs, createCodexStreamFn, probeCodexBinary, resolveCodexBinary } from "../src/external/codex-cli-adapter.js";
 import { loadModelRegistry } from "../src/external/config.js";
 import { createExternalModel } from "../src/external/model-factory.js";
 import {
@@ -26,6 +26,10 @@ if (args[0] === "--version") {
   console.log("codex-cli 1.0.0");
   process.exit(fs.existsSync(path.join(__dirname, "fail-version")) ? 1 : 0);
 }
+if (fs.existsSync(path.join(__dirname, "exit-before-stdin"))) {
+  process.stderr.write("mock CLI failed before stdin: protected-value\n", () => process.exit(23));
+  return;
+}
 const input = fs.readFileSync(0, "utf8");
 const emit = row => console.log(JSON.stringify(row));
 const item = (type, data = {}, phase = "completed") => emit({ type: "item." + phase, item: { type, ...data } });
@@ -42,6 +46,11 @@ if (input.endsWith("early")) item("file_change", { file_path: "too-early.ts" });
 if (!input.endsWith("missing-id")) {
   const thread_id = input.endsWith("wrong-id") ? "thread-other" : input.endsWith("invalid-id") ? "--bad" : "thread-42";
   emit({ type: "thread.started", thread_id });
+}
+if (input.endsWith("surrogate-boundaries")) {
+  emit({ type: "turn.failed", error: { message: "a".repeat(2047) + "😀" } });
+  console.error("😀" + "b".repeat(4095));
+  return;
 }
 if (input.endsWith("redact")) {
   emit({ type: "turn.failed", error: { message: "a".repeat(2040) + " protected-value" } });
@@ -105,15 +114,20 @@ if (input.endsWith("non-object")) console.log("[]");
 if (input.endsWith("open")) item("command", { id: "unfinished" }, "started");
 if (input.endsWith("error-event")) emit({ type: "error", message: "invalid request" });
 if (input.endsWith("retry")) emit({ type: "error", message: "Reconnecting... 1/5" });
+const violation = /violation (item|top-level) ([a-z_]+)$/.exec(input);
+if (violation?.[1] === "item") item(violation[2], {}, "started");
+if (violation?.[1] === "top-level") emit({ type: violation[2] });
+const readOnly = args.includes('sandbox_mode="read-only"');
 item("reasoning", {}, "started");
-item("web_search");
-item("mcp_tool_call");
+if (readOnly) item("reasoning", { text: "checked" });
+if (!readOnly) {
+  item("web_search");
+  item("mcp_tool_call");
+}
 item("command_execution", {}, "started");
 item("command_execution", { command: "status", exit_code: 0 });
-item("file_change", { changes: [{ path: "src/a.ts" }, { path: "../outside.ts" }], file_path: path.resolve("b.ts") });
+if (!readOnly) item("file_change", { changes: [{ path: "src/a.ts" }, { path: "../outside.ts" }], file_path: path.resolve("b.ts") });
 if (input.endsWith("bad-command")) item("command_execution", { exit_code: 1 });
-if (input.endsWith("bad-mcp")) item("mcp_tool_call", { status: "failed" });
-if (input.endsWith("bad-change")) item("file_change", { status: "failed" });
 if (!input.endsWith("no-reply")) {
   item("agent_message", { text: "progress" });
   item("agent_message", { text: input.startsWith("You are an independent") ? "APPROVED: ok" : "finished" });
@@ -138,7 +152,8 @@ const draft: ProviderDraft = {
     { id: "gpt-5.3-codex", alias: "high", reasoningEffort: "high" }],
 };
 const worker = { name: "worker", modelAlias: "local", rolePrompt: "Implement carefully", initialMessage: "first task", allowedTools };
-const readOnlyArgs = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'];
+const writableArgs = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'];
+const readOnlyArgs = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "mcp_servers={}", "-c", 'web_search="disabled"'];
 let root: string;
 let env: NodeJS.ProcessEnv;
 let board: TaskBoard;
@@ -172,9 +187,10 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function testStream(options: Partial<Parameters<typeof createCodexStreamFn>[1]> = {}) {
+function testStream(options: Partial<Parameters<typeof createCodexStreamFn>[1]> = {}, modelId?: string) {
   const registry = loadModelRegistry(root, { globalConfigPath, env });
-  const { model } = createExternalModel(registry.getModel("local"), registry.getApiKey("local"));
+  const { model: configured } = createExternalModel(registry.getModel("local"), registry.getApiKey("local"));
+  const model = { ...configured, id: modelId ?? configured.id };
   const fn = createCodexStreamFn(model, { cwd: root, env, name: "worker", ...options });
   return (content: string | Message[]) => fn(model, normalizeContext({
     messages: typeof content === "string" ? [{ role: "user", content, timestamp: 0 }] : content,
@@ -334,6 +350,15 @@ describe("codex-cli", () => {
     await runtime.wait(board, { timeoutSeconds: 4 });
     const record = runtime["boardState"](board).members.get(member_id)!;
     const redact = record.redact;
+    const extraRedactor = vi.fn((text: string) => text);
+    const extraCheck = vi.fn(() => false);
+    const source = { ...loadModelRegistry(root, { globalConfigPath, env }), containsConfiguredCredential: extraCheck };
+    record.addRedactor(extraRedactor, source);
+    record.addRedactor(extraRedactor, source);
+    redact("plain text");
+    expect(record.containsConfiguredCredential("plain text")).toBe(false);
+    expect(extraRedactor).toHaveBeenCalledTimes(1);
+    expect(extraCheck).toHaveBeenCalledTimes(1);
     configure("rotated-private-198");
     await runtime.switchModel(board, member_id, "high");
     const secrets = "fixture-private-437 rotated-private-198";
@@ -374,16 +399,18 @@ describe("codex-cli", () => {
 
   it("filters credentials and unrelated variables for both probe and exec", async () => {
     const allowed = { CODEX_HOME: root, LANG: "C", LC_ALL: "C", https_proxy: "http://localhost:8888",
-      NO_PROXY: "localhost", USERPROFILE: root, Path: root, TEMP: root, COMMANDCODEX_CODEX_BIN: env.AGENT_TEAM_CODEX_BIN };
+      NO_PROXY: "localhost", Path: root, TEMP: root, COMMANDCODEX_CODEX_BIN: env.AGENT_TEAM_CODEX_BIN };
+    const injectedHome = process.platform === "win32"
+      ? { USERPROFILE: homedir(), LOCALAPPDATA: join(homedir(), "AppData", "Local") } : { HOME: homedir() };
     const denied = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "OTHER_SECRET"];
     Object.assign(env, allowed);
     for (const key of denied) env[key] = "must-not-leak";
-    expect(buildCodexChildEnv(env)).toEqual({ ...allowed, AGENT_TEAM_CODEX_BIN: env.AGENT_TEAM_CODEX_BIN });
+    expect(buildCodexChildEnv(env)).toEqual({ ...allowed, ...injectedHome, AGENT_TEAM_CODEX_BIN: env.AGENT_TEAM_CODEX_BIN });
     await testModelProvider(context(), "workspace", draft);
     expect((await (await testStream()("hello")).result()).stopReason).toBe("stop");
     expect(calls()).toHaveLength(2);
     for (const call of calls()) {
-      expect(call.env).toMatchObject(allowed);
+      expect(call.env).toMatchObject({ ...allowed, ...injectedHome });
       for (const key of denied) expect(call.env).not.toHaveProperty(key);
     }
   });
@@ -394,7 +421,7 @@ describe("codex-cli", () => {
     const record = runtime["boardState"](board).members.get(member_id)!;
     expect(record.readOnly).toBe(false);
     expect(record.allowedTools).toEqual(["read_file"]);
-    expect(calls()[0]!.args.slice(-6)).toEqual([...readOnlyArgs, "--skip-git-repo-check", "-"]);
+    expect(calls()[0]!.args.slice(-(readOnlyArgs.length + 2))).toEqual([...readOnlyArgs, "--skip-git-repo-check", "-"]);
   });
 
   it("rejects write access without shell opt-in before spawn or switch changes a member", async () => {
@@ -505,7 +532,7 @@ describe("codex-cli", () => {
     expect(calls().map(call => call.input).slice(1)).toEqual(["first queued\n\nsecond: details"]);
   });
 
-  it.each(["oversized", "bad-command", "bad-mcp", "bad-change", "no-reply", "malformed", "non-object",
+  it.each(["oversized", "bad-command", "no-reply", "malformed", "non-object",
     "open", "error-event", "stale", "post-reasoning"])(
     "rejects missing or unreliable reviewer verdicts (%s)", async reason => {
       const onThreadId = vi.fn();
@@ -523,6 +550,83 @@ describe("codex-cli", () => {
     expect(result.errorMessage).toContain("[redact");
     expect(result.errorMessage).not.toMatch(/protect|d-value/u);
   });
+
+  it("does not split surrogate pairs at the failure and stderr truncation boundaries", async () => {
+    const result = await (await testStream()("surrogate-boundaries")).result();
+    expect(result.errorMessage?.split("\n").slice(1)).toEqual(["a".repeat(2047), "b".repeat(4095)]);
+  });
+
+  it("pins sandbox, approval and isolation overrides for both execution modes", () => {
+    mkdirSync(join(root, ".git"));
+    expect(buildCodexCliArgs({ cwd: root })).toEqual(["exec", "--json", ...writableArgs, "-"]);
+    expect(buildCodexCliArgs({ cwd: root, readOnly: true })).toEqual(["exec", "--json", ...readOnlyArgs, "-"]);
+  });
+
+  it.each([
+    ["off", undefined], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "xhigh"],
+  ] as const)("maps the %s reasoning effort to the CLI override", (effort, expected) => {
+    mkdirSync(join(root, ".git"));
+    expect(buildCodexCliArgs({ cwd: root, reasoningEffort: effort })).toEqual([
+      "exec", "--json", ...(expected ? ["-c", `model_reasoning_effort="${expected}"`] : []), ...writableArgs, "-",
+    ]);
+  });
+
+  it.each([
+    ["item", "file_change"], ["item", "patch"], ["top-level", "apply_patch"], ["item", "mcp_tool_call"], ["item", "web_search"],
+  ])(
+    "fails closed on %s %s for both read-only members and reviewers", async (shape, kind) => {
+      for (const mode of [{ readOnly: true }, { reviewer: true }]) {
+        const effects = { onThreadId: vi.fn(), onModifiedFile: vi.fn(), onTranscriptMessage: vi.fn() };
+        const result = await (await testStream({ ...mode, ...effects })(`violation ${shape} ${kind}`)).result();
+        expect(result).toMatchObject({ stopReason: "error", content: [], errorMessage: expect.stringMatching(/read-only violation/u) });
+        for (const callback of Object.values(effects)) expect(callback).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("allows reasoning and command events in the read-only sandbox", async () => {
+    const onTranscriptMessage = vi.fn();
+    const result = await (await testStream({ readOnly: true, onTranscriptMessage })("inspect only")).result();
+    expect(result.stopReason).toBe("stop");
+    expect(onTranscriptMessage.mock.calls.map(([message]) => message.content[0])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "thinking", thinking: "checked" }),
+      expect.objectContaining({ type: "toolCall", name: "run_command" }),
+    ]));
+  });
+
+  it("drains redacted stderr and reports the real exit when the CLI does not read a large prompt", async () => {
+    writeFileSync(join(root, "exit-before-stdin"), "");
+    const run = testStream({ redact: text => text.replaceAll("protected-value", "[redacted]") });
+    const result = await (await run("x".repeat(1024 * 1024))).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("Codex CLI turn failed (exit 23)\nmock CLI failed before stdin: [redacted]");
+    expect(result.errorMessage).not.toContain("protected-value");
+  });
+
+  it.skipIf(process.platform !== "win32")("round-trips model and config flags through a real Windows .cmd shim", async () => {
+    const shim = join(root, "codex wrapper.cmd");
+    writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
+    env.AGENT_TEAM_CODEX_BIN = shim;
+    await probeCodexBinary(env);
+    const result = await (await testStream({ reasoningEffort: "max", readOnly: true }, "gpt-5.3-codex")("hello")).result();
+    expect(result).toMatchObject({ stopReason: "stop" });
+    expect(calls().map(call => call.args)).toEqual([
+      ["--version"], ["exec", "--json", "-m", "gpt-5.3-codex", "-c", 'model_reasoning_effort="xhigh"', ...readOnlyArgs, "--skip-git-repo-check", "-"],
+    ]);
+  });
+
+  it.each(['a"b', "two words", " o3", "o3\n", "-m", "a&b", "a|b", "a<b", "a>b", "a^b", "a%b", "a!b"])(
+    "rejects unsafe model IDs before saving, loading, or launching (%j)", async modelId => {
+      await expect(saveModelProvider(context(), "workspace", { ...draft, models: [{ id: modelId }] })).rejects.toThrow();
+      const result = await (await testStream({}, modelId)("hello")).result();
+      expect(result).toMatchObject({ stopReason: "error", errorMessage: expect.stringMatching(/modelId/u) });
+      expect(calls()).toEqual([]);
+      writeFileSync(join(root, ".agent-team", "models.json"), JSON.stringify({ models: { local: {
+        modelId, protocol: draft.protocol, baseUrl: draft.baseUrl,
+      } } }));
+      expect(() => loadModelRegistry(root, { globalConfigPath, env })).toThrow(/modelId/u);
+    },
+  );
 
   it("skips invalid candidates without breaking the provider list", () => {
     expect(resolveCodexBinary({ AGENT_TEAM_CODEX_BIN: "bad\0path" })).toBeUndefined();
@@ -556,31 +660,37 @@ describe("codex-cli", () => {
     expect(record.compactionCount).toBe(0);
     const log = calls();
     expect(log).toHaveLength(2);
-    expect(log[0]!.args).toEqual(["exec", "--json", "--skip-git-repo-check", "-"]);
+    expect(log[0]!.args).toEqual(["exec", "--json", ...writableArgs, "--skip-git-repo-check", "-"]);
     expect(log[0]!.input).toBe("Member: worker\nImplement carefully\nWorkspace: " + log[0]!.cwd
       + "\nStay inside this workspace and respect task write scopes.\nAllowed tools: read_file, edit_file, run_command\n\nfirst task");
-    expect(log[1]).toMatchObject({ args: ["exec", "resume", "--json", "--skip-git-repo-check", "thread-42", "-"], input: next });
+    expect(log[1]).toMatchObject({ args: ["exec", "resume", "--json", ...writableArgs, "--skip-git-repo-check", "thread-42", "-"], input: next });
   });
 
-  it("enforces read-only execution and refreshes model bindings when switching protocols", async () => {
-    await saveModelProvider(context(), "workspace", {
-      id: "api", displayName: "Local API", protocol: "openai-completions", baseUrl: "http://127.0.0.1/v1",
-      models: [{ id: "other", alias: "other" }],
-    });
-    const { member_id } = await runtime.spawn(board, { ...worker, readOnly: true });
-    await runtime.wait(board, { timeoutSeconds: 4 });
-    expect(calls()[0]!.args).toEqual(["exec", "--json", ...readOnlyArgs, "--skip-git-repo-check", "-"]);
-    expect(calls()[0]!.input).toContain("Read-only");
-    const record = runtime["boardState"](board).members.get(member_id)!;
-    await runtime.switchModel(board, member_id, "other");
-    expect(record.agent?.state.tools.length).toBeGreaterThan(0);
-    await runtime.switchModel(board, member_id, "high");
-    await runtime.message(board, { memberId: member_id, message: "check again" });
-    await runtime.wait(board, { timeoutSeconds: 4 });
-    expect(calls()[1]!.args).toEqual(["exec", "--json", "-m", "gpt-5.3-codex", "-c", 'model_reasoning_effort="high"',
-      ...readOnlyArgs, "--skip-git-repo-check", "-"]);
-    expect(record.agent?.state.tools).toEqual([]);
-  });
+  it.each([[undefined, "high"], ["medium", "medium"]] as const)(
+    "refreshes read-only Codex bindings and reasoning when switching from HTTP (effort: %s)", async (effort, expected) => {
+      await saveModelProvider(context(), "workspace", {
+        id: "api", displayName: "Local API", protocol: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+        models: [{ id: "other", alias: "other" }],
+      });
+      const { member_id } = await runtime.spawn(board, { ...worker, readOnly: true });
+      await runtime.wait(board, { timeoutSeconds: 4 });
+      expect(calls()[0]!.args).toEqual(["exec", "--json", ...readOnlyArgs, "--skip-git-repo-check", "-"]);
+      expect(calls()[0]!.input).toContain("Read-only");
+      const record = runtime["boardState"](board).members.get(member_id)!;
+      await runtime.switchModel(board, member_id, "other", { reasoningEffort: "low" });
+      expect(record.agent?.state.tools.length).toBeGreaterThan(0);
+      const switched = await runtime.switchModel(board, member_id, "high", effort === undefined ? undefined : { reasoningEffort: effort });
+      expect(record.turnEffort).toBe(expected);
+      expect(record.agent?.state.thinkingLevel).toBe(expected);
+      if (effort === undefined) expect(switched).not.toHaveProperty("reasoning_effort");
+      else expect(switched).toMatchObject({ previous_reasoning_effort: "low", reasoning_effort: effort });
+      await runtime.message(board, { memberId: member_id, message: "check again" });
+      await runtime.wait(board, { timeoutSeconds: 4 });
+      expect(calls()[1]!.args).toEqual(["exec", "--json", "-m", "gpt-5.3-codex", "-c", `model_reasoning_effort="${expected}"`,
+        ...readOnlyArgs, "--skip-git-repo-check", "-"]);
+      expect(record.agent?.state.tools).toEqual([]);
+    },
+  );
 
   it("passes the original independent review prompt to a read-only reviewer and records its verdict", async () => {
     const task = await board.createTask({ subject: "Inspect", description: "Inspect the patch.", caller: "lead",
@@ -619,12 +729,13 @@ describe("codex-cli", () => {
     const { models } = await discoverModelProvider(context(), "workspace", draft, undefined, request);
     expect(models).toEqual(preset.models);
     expect(models.map(model => model.id)).toEqual(["default", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"]);
-    expect(await testModelProvider(context(), "workspace", draft, undefined, request)).toEqual({ ok: true, modelCount: 5, models });
+    expect(await testModelProvider(context(), "workspace", draft, undefined, request)).toEqual({ ok: true, modelCount: 5 });
     expect(calls().map(call => call.args)).toEqual([["--version"], ["--version"]]);
     writeFileSync(join(root, "fail-version"), "");
-    await expect(testModelProvider(context(), "workspace", draft, undefined, request)).rejects.toThrow(/--version failed/u);
+    const diagnostic = { code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" } };
+    await expect(testModelProvider(context(), "workspace", draft, undefined, request)).rejects.toMatchObject(diagnostic);
     env.AGENT_TEAM_CODEX_BIN = join(root, "absent");
-    await expect(discoverModelProvider(context(), "workspace", draft, undefined, request)).rejects.toThrow(/AGENT_TEAM_CODEX_BIN.*COMMANDCODEX_CODEX_BIN/u);
+    await expect(discoverModelProvider(context(), "workspace", draft, undefined, request)).rejects.toMatchObject(diagnostic);
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -637,7 +748,7 @@ describe("codex-cli", () => {
     expect(resolveCodexBinary({ AGENT_TEAM_CODEX_BIN: join(root, "stale-codex"), PATH: dirname(file) })).toBeUndefined();
     if (process.platform === "win32") expect(resolveCodexBinary({ agent_team_codex_bin: file })).toBe(file);
     mkdirSync(join(root, ".git"));
-    expect(buildCodexCliArgs({ cwd: join(root, "src"), modelId: "inherit", reasoningEffort: "off" })).toEqual(["exec", "--json", "-"]);
+    expect(buildCodexCliArgs({ cwd: join(root, "src"), modelId: "inherit", reasoningEffort: "off" })).toEqual(["exec", "--json", ...writableArgs, "-"]);
   });
 
   it("streams final text, clamps negative usage, and redacts failed turns", async () => {

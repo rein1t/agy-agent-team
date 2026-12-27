@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isJsonObject, type ConfigScope, type JsonObject } from "../state-files.js";
 import { isLoopbackHost, requestConfiguredJson, type ConfiguredJsonRequest } from "./configured-json.js";
 import { ConfiguredJsonError } from "./provider-diagnostic.js";
-import { assertCodexTarget, DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
+import { assertCodexModelId, assertCodexTarget, DEFAULT_ALLOWED_TOOLS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, workspaceModelGuard, MAX_CONFIG_BYTES } from "./config.js";
 import {
   canonicalBase, configFiles, credentialValue, envNameMatches, envValue, fail, managedAlias, modelSettingsFields,
   nonControlText, parseBase, parseState, readState, settingsCredentials, usableKey,
@@ -47,6 +47,9 @@ function otherScope(scope: ConfigScope): ConfigScope {
 function parseDraft(raw: unknown): z.output<typeof draftSchema> {
   const result = draftSchema.safeParse(raw);
   if (!result.success || (result.data.clearKey && result.data.apiKey)) fail("Invalid model provider settings.");
+  if (result.data.protocol === "codex-cli" && isJsonObject(raw) && Array.isArray(raw.models)) {
+    for (const model of raw.models) assertCodexModelId(isJsonObject(model) ? model.id : undefined);
+  }
   return result.data;
 }
 
@@ -189,6 +192,7 @@ export async function saveModelProvider(context: ProviderContext, scope: ConfigS
     const aliases: string[] = [];
     const modelIds = new Set<string>();
     for (const model of selected) {
+      if (draft.protocol === "codex-cli") assertCodexModelId(model.id);
       const alias = model.alias ?? defaultAlias(draft.id, model.id);
       if (hasSecret(alias) || hasSecret(model.id)) fail("Credentials are not allowed in model identifiers.");
       if (occupied.has(alias.toLowerCase()) || modelIds.has(model.id)) fail("Model ID or alias collides with another configured model.");
@@ -345,5 +349,5 @@ export async function testModelProvider(
   context: ProviderContext, scope: ConfigScope, input: unknown, signal?: AbortSignal, request?: ConfiguredJsonRequest,
 ): Promise<{ ok: true; modelCount: number; models?: ProviderCatalogModel[] }> {
   const { models } = await discoverModelProvider(context, scope, input, signal, request);
-  return { ok: true, modelCount: models.length, ...(isJsonObject(input) && input.protocol === "codex-cli" ? { models } : {}) };
+  return { ok: true, modelCount: models.length };
 }

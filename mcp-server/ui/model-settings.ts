@@ -65,8 +65,9 @@ export interface ModelSettingsPanel {
 }
 
 const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
-const PROTOCOL_LABELS: Record<Protocol, string> = {
-  "codex-cli": "Codex CLI (Local Subscription)",
+const CODEX_BASE_URL = "http://127.0.0.1/codex-cli";
+const PROTOCOL_LABELS: Record<Protocol, SettingsCopy> = {
+  "codex-cli": () => t("backend.providerPreset.displayName.codex-cli"),
   "openai-completions": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",
@@ -542,7 +543,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     const state = el("span", `ms-credential${ready ? " ms-detected" : ""}`, label);
     const auth = () => local ? t("modelSettings.credentialBadge.auth") : credential.envDetected ? t("modelSettings.credentialBadge.auth2", { envVar: credential.envVar ?? "" }).trim()
       : credential.keyPreview ? t("modelSettings.credentialBadge.auth3", { keyPreview: credential.keyPreview }) : credential.envVar ? t("modelSettings.credentialBadge.auth4", { envVar: credential.envVar }) : t("modelSettings.credentialBadge.auth5");
-    bindSettingsCopy(state, "title", () => `${auth()} · ${PROTOCOL_LABELS[provider.protocol]} · ${provider.baseUrl}`);
+    bindSettingsCopy(state, "title", () => `${auth()} · ${resolveSettingsCopy(PROTOCOL_LABELS[provider.protocol])} · ${provider.baseUrl}`);
     return state;
   }
 
@@ -654,7 +655,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
 
   function updateCredential(target: Editor): void {
     const url = currentUrl(target.baseUrl.value);
-    const local = !!url && loopback(url.hostname);
+    const local = target.protocol.value === "codex-cli" || (!!url && loopback(url.hostname));
     const env = target.apiKeyEnv.value.trim();
     const stored = target.existing?.credential;
     const sameOrigin = !!url && !!target.existing && url.origin === currentUrl(target.existing.baseUrl)?.origin;
@@ -986,7 +987,16 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     const onAddressEdit = () => onConnectionChange(true);
     baseUrl.addEventListener("input", onAddressEdit);
     baseUrl.addEventListener("change", onAddressEdit);
-    protocol.addEventListener("change", () => closePicker(target));
+    protocol.addEventListener("change", () => {
+      if (target.mode === "custom" && protocol.value === "codex-cli") {
+        const url = currentUrl(baseUrl.value);
+        if (!url || !loopback(url.hostname)) baseUrl.value = CODEX_BASE_URL;
+        apiKeyEnv.value = "";
+      }
+      clearFieldIssue(target);
+      onConnectionChange();
+      invalidateProbe(target);
+    });
     const onEnvEdit = (): void => {
       envOrigin = currentUrl(baseUrl.value)?.origin;
       target.envClearedForOrigin = false;
@@ -1416,6 +1426,9 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
       throw new FormIssue(() => t("modelSettings.requestEditor.copy5"), target.baseUrl);
     }
     const local = loopback(url.hostname);
+    if (protocol === "codex-cli" && !local) {
+      throw new FormIssue(() => t("modelSettings.requestEditor.codexLoopback"), target.baseUrl);
+    }
     if (url.username || url.password || baseUrl.includes("?") || baseUrl.includes("#") || /^https?:\/\/[^/?#]*@/iu.test(baseUrl) || (!local && url.protocol !== "https:")) {
       throw new FormIssue(() => t("modelSettings.requestEditor.copy6"), target.baseUrl);
     }

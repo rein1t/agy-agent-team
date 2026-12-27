@@ -10,6 +10,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function diagnosticText(details: Record<string, unknown> | undefined): string | undefined {
   switch (details?.category) {
+    case "cli_unavailable": return t("connection.diagnostic.diagnosticText.cliUnavailable");
     case "timeout": return t("connection.diagnostic.diagnosticText.timeout");
     case "blocked": return t("connection.diagnostic.diagnosticText.blocked");
     case "dns": return t("connection.diagnostic.diagnosticText.dns");

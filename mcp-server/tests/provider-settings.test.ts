@@ -611,6 +611,34 @@ describe("model provider discovery", () => {
     }
   });
 
+  it("reports fixed Codex CLI diagnostics for startup failure, timeout and cancellation", async () => {
+    const codex: ProviderDraft = {
+      id: "codex-cli", displayName: "Codex CLI", protocol: "codex-cli", baseUrl: "http://127.0.0.1/codex-cli",
+    };
+    const env: NodeJS.ProcessEnv = {};
+    const context = fixture(env);
+    env.AGENT_TEAM_CODEX_BIN = join(context.workspaceRoot, "codex.cjs");
+    const request = vi.fn<ConfiguredJsonRequest>();
+    await expect(testConnection(context, "workspace", codex, undefined, request)).rejects.toMatchObject({
+      code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" },
+    });
+    writeFileSync(env.AGENT_TEAM_CODEX_BIN, `process.stderr.write(${JSON.stringify(FAKE_LITERAL)}); process.exitCode = 3;`);
+    await expect(testConnection(context, "workspace", codex, undefined, request)).rejects.toMatchObject({
+      code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "cli_unavailable" },
+      message: expect.stringMatching(/^Codex CLI could not start\. Install it or set AGENT_TEAM_CODEX_BIN to its executable\.$/u),
+    });
+    writeFileSync(env.AGENT_TEAM_CODEX_BIN, "setTimeout(() => {}, 30_000);");
+    await expect(testConnection(context, "workspace", codex, undefined, request)).rejects.toMatchObject({
+      code: "TEAM_PROVIDER_REQUEST_FAILED", details: { category: "timeout" },
+    });
+    const controller = new AbortController();
+    controller.abort(FAKE_LITERAL);
+    await expect(testConnection(context, "workspace", codex, controller.signal, request)).rejects.toMatchObject({
+      code: "TEAM_INVALID_ARGUMENT", message: "Model provider request was cancelled.",
+    });
+    expect(request).not.toHaveBeenCalled();
+  }, 10_000);
+
   it("bounds catalog output and never relays transport errors or abort reasons", async () => {
     const context = fixture();
     const request = vi.fn<ConfiguredJsonRequest>()

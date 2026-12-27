@@ -195,6 +195,24 @@ describe("Phase 2 UI localization", () => {
     expect(preview().roles[0]?.text).not.toContain("1,000");
   });
 
+  it("localizes the fixed Codex CLI install hint without echoing process diagnostics", () => {
+    const ui = setup();
+    const unsafe = "untrusted process output";
+    const error = ui.readConnectionDiagnosticError({ error: {
+      code: "TEAM_PROVIDER_REQUEST_FAILED", message: unsafe, details: { category: "cli_unavailable", message: unsafe },
+    } });
+    const zh = ui.connectionDiagnosticFeedback(error);
+    expect(zh).toMatch(/^无法启动 Codex CLI/u);
+    expect(zh).not.toContain(unsafe);
+    ui.setLocale("en");
+    expect(ui.connectionDiagnosticFeedback(error)).toBe(
+      "Could not start Codex CLI. Install it, add it to PATH, or set AGENT_TEAM_CODEX_BIN to its executable.",
+    );
+    expect(error.message).not.toContain(unsafe);
+    ui.setLocale("zh-CN");
+    expect(ui.connectionDiagnosticFeedback(error)).toBe(zh);
+  });
+
   it("repaints mounted Markdown, reading controls, and conversation chrome", () => {
     const ui = setup();
     const reader = new ElementStub("article");

@@ -8,13 +8,15 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/e
 import type { ActivityState } from "../activity.js";
 import { isJsonObject, type JsonObject } from "../state-files.js";
 import { TeamError } from "../types.js";
-import { readEnvValue, redactCredentialShapes, type ReasoningEffort, type Redactor } from "./config.js";
+import { assertCodexModelId, readEnvValue, redactCredentialShapes, type ReasoningEffort, type Redactor } from "./config.js";
+import { ConfiguredJsonError } from "./provider-diagnostic.js";
 import { EMPTY_USAGE, nonNegativeFiniteNumber } from "./runtime-usage.js";
 import { sliceSurrogateSafe } from "./utf16-slice.js";
 
 const WINDOWS = process.platform === "win32";
 const INSTALL_HINT = "Install Codex CLI or set AGENT_TEAM_CODEX_BIN or COMMANDCODEX_CODEX_BIN to its executable.";
 const MAX_LINE = 1024 * 1024;
+const READ_ONLY_VIOLATIONS = new Set(["file_change", "patch", "apply_patch", "mcp_tool_call", "web_search"]);
 
 const CHILD_ENV = new Set([
   "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME",
@@ -100,8 +102,9 @@ interface CodexArgs {
 export function buildCodexCliArgs({ cwd, threadId, modelId, reasoningEffort, readOnly }: CodexArgs): string[] {
   const args = threadId ? ["exec", "resume", "--json"] : ["exec", "--json"];
   if (modelId && modelId !== "default" && modelId !== "inherit") args.push("-m", modelId);
-  if (reasoningEffort && reasoningEffort !== "off") args.push("-c", 'model_reasoning_effort="' + reasoningEffort + '"');
-  if (readOnly) args.push("-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"');
+  if (reasoningEffort && reasoningEffort !== "off") args.push("-c", 'model_reasoning_effort="' + (reasoningEffort === "max" ? "xhigh" : reasoningEffort) + '"');
+  args.push("-c", readOnly ? 'sandbox_mode="read-only"' : 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"');
+  if (readOnly) args.push("-c", "mcp_servers={}", "-c", 'web_search="disabled"');
   let dir = path.resolve(cwd);
   while (!existsSync(path.join(dir, ".git"))) {
     const parent = path.dirname(dir);
@@ -117,12 +120,20 @@ export function buildCodexCliArgs({ cwd, threadId, modelId, reasoningEffort, rea
 }
 
 function startCodex(env: NodeJS.ProcessEnv, cwd: string, args: string[]) {
+  // Only generated -c assignments may carry quotes; no user text is shell syntax.
+  for (const [index, arg] of args.entries()) {
+    if (args[index - 1] === "-m") assertCodexModelId(arg);
+    const valid = args[index - 1] === "-c"
+      ? arg === "mcp_servers={}" || /^[a-z_]+="[a-z-]+"$/u.test(arg)
+      : /^[A-Za-z0-9._:/@-]+$/u.test(arg);
+    if (!valid) throw new Error("Invalid Codex command argument.");
+  }
   const file = resolveCodexBinary(env);
   if (!file) throw new Error(INSTALL_HINT);
   const options = { cwd, env: buildCodexChildEnv(env), windowsHide: true, detached: !WINDOWS };
   if (/\.[cm]?js$/iu.test(file)) return spawn(process.execPath, [file, ...args], options);
   if (WINDOWS && /\.(cmd|bat)$/iu.test(file)) {
-    if (/["%\r\n]/u.test(file) || args.some(arg => /[&|<>^%!\r\n]/u.test(arg))) throw new Error("Invalid Codex command argument.");
+    if (/["%!\r\n]/u.test(file)) throw new Error("Invalid Codex executable path.");
     const command = ['"' + file + '"', ...args.map(arg => '"' + arg.replaceAll('"', '\\"') + '"')].join(" ");
     return spawn("cmd.exe", ["/d", "/v:off", "/s", "/c", '"' + command + '"'], { ...options, windowsVerbatimArguments: true });
   }
@@ -199,10 +210,14 @@ async function runCodex(
     try { consume(line); } catch (error) { fail(error); }
   };
   child.on("error", fail);
-  child.stdin.on("error", fail);
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+    // An early exit can close stdin before stderr and the exit code arrive.
+    if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED" || (WINDOWS && error.code === "EOF")) return;
+    fail(error);
+  });
   child.stdout.on("error", fail);
   child.stderr.on("error", fail);
-  const appendError = guarded(text => { stderr = (stderr + "\n" + redact(text)).slice(-4096); });
+  const appendError = guarded(text => { stderr = sliceSurrogateSafe(stderr + "\n" + redact(text), -4096); });
   readLines(child.stderr, appendError, () => appendError("Oversized Codex CLI diagnostic omitted."));
   readLines(child.stdout, guarded(onLine), () => { oversizedLine = true; });
   signal?.addEventListener("abort", abort, { once: true });
@@ -230,10 +245,10 @@ export async function probeCodexBinary(env: NodeJS.ProcessEnv, signal?: AbortSig
     const { code } = await runCodex(env, process.cwd(), ["--version"], probe, "", line => { version = line.trim(); });
     if (code === 0 && version) return;
   } catch {
-    if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+    // Don't expose process errors or stderr through provider settings.
   }
-  const reason = timeout.aborted ? "timed out" : "failed";
-  throw new TeamError("TEAM_INVALID_ARGUMENT", "Codex CLI --version " + reason + ". " + INSTALL_HINT);
+  if (signal?.aborted) throw new TeamError("TEAM_INVALID_ARGUMENT", "Model provider request was cancelled.");
+  throw new ConfiguredJsonError(timeout.aborted ? "timeout" : "cli_unavailable");
 }
 
 interface CodexMember extends CodexArgs {
@@ -340,6 +355,7 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
   return (_model, context, options) => {
     const stream = createAssistantMessageEventStream();
     const signal = options?.signal;
+    const readOnly = member.readOnly || member.reviewer;
     const partial: AssistantMessage = {
       role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
       usage: EMPTY_USAGE, timestamp: Date.now(), stopReason: "stop",
@@ -447,6 +463,11 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
       let event: unknown;
       try { event = JSON.parse(line); } catch { malformedEvent = true; return; }
       if (!isJsonObject(event) || typeof event.type !== "string") { malformedEvent = true; return; }
+      const itemType = event.type.startsWith("item.") && isJsonObject(event.item) ? event.item.type : undefined;
+      if (readOnly && (READ_ONLY_VIOLATIONS.has(event.type)
+        || (typeof itemType === "string" && READ_ONLY_VIOLATIONS.has(itemType)))) {
+        throw new Error("Codex CLI read-only violation: file changes, MCP tool calls and web search are disabled.");
+      }
       if (event.type === "thread.started" || event.type === "session.started") {
         const id = event.thread_id ?? event.session_id;
         if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,255}$/iu.test(id)) {
@@ -464,7 +485,7 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
         const message = isJsonObject(event.error) ? event.error.message : event.message ?? event.error;
         if (event.type === "turn.failed") failedTurn = true;
         if (typeof message !== "string" || !/^reconnecting\b/iu.test(message.trim())) {
-          failure = typeof message === "string" && message.trim() ? redact(message).slice(0, 2048) : "Codex CLI error.";
+          failure = typeof message === "string" && message.trim() ? sliceSurrogateSafe(redact(message), 0, 2048) : "Codex CLI error.";
         }
       } else if (event.type === "item.started" || event.type === "item.completed") {
         const item = event.item;
@@ -511,7 +532,7 @@ export function createCodexStreamFn(model: Model<Api>, member: CodexMember): Str
 
     async function run(): Promise<void> {
       const reasoningEffort = options && Object.hasOwn(options, "reasoning") ? options.reasoning : member.reasoningEffort;
-      const args = buildCodexCliArgs({ ...member, readOnly: member.readOnly || member.reviewer, modelId: model.id, reasoningEffort });
+      const args = buildCodexCliArgs({ ...member, readOnly, modelId: model.id, reasoningEffort });
       const result = await runCodex(member.env, member.cwd, args, signal, promptFor(member, context), onLine, redact);
       if (result.code !== 0 || !completed || failedTurn) {
         throw new Error(["Codex CLI turn failed (exit " + result.code + ")", failure, result.stderr.trim()].filter(Boolean).join("\n"));

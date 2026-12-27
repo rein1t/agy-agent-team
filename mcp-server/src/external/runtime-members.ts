@@ -477,8 +477,8 @@ export class RuntimeMembers {
       workspaceMode: request.workspaceMode,
       redact: memberRedact,
       addRedactor(next, source) {
-        redactors.push(next);
-        credentialChecks.push(source.containsConfiguredCredential);
+        if (!redactors.includes(next)) redactors.push(next);
+        if (!credentialChecks.includes(source.containsConfiguredCredential)) credentialChecks.push(source.containsConfiguredCredential);
       },
       containsConfiguredCredential: text => credentialChecks.some(check => check(text)),
       transcript: new MemberTranscript(state.workspaceRoot, state.boardId, memberId, memberRedact, state.stateDir),

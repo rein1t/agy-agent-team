@@ -549,6 +549,12 @@ export function assertCodexTarget(hostname: string, credentials: { apiKey?: unkn
   }
 }
 
+export function assertCodexModelId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/u.test(value)) {
+    fail("Invalid codex-cli modelId: use 1–128 letters, digits, or . _ : / @ -, starting with a letter or digit.", { field: "modelId" });
+  }
+}
+
 /**
  * Accepts only an absolute http(s) URL without userinfo, query or fragment and
  * returns it normalized with the trailing slash removed. The raw value is never
@@ -707,7 +713,10 @@ function parseEntry(
   const protocol = protocolValue as ExternalProtocol;
 
   const { baseUrl, origin } = normalizeBaseUrl(raw.baseUrl, where);
-  if (protocol === "codex-cli") assertCodexTarget(new URL(baseUrl).hostname, raw);
+  if (protocol === "codex-cli") {
+    assertCodexTarget(new URL(baseUrl).hostname, raw);
+    assertCodexModelId(raw.modelId);
+  }
   const modelId = normalizeModelId(raw.modelId, where);
 
   let apiKeyEnv: string | undefined;
