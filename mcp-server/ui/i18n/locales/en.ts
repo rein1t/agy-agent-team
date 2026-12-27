@@ -220,7 +220,7 @@ export const EN: Record<I18nKey, string> = {
   "backend.providerPreset.displayName.gemini-cli": "Gemini CLI (Local)",
   "backend.providerPreset.displayName.claude-cli": "Claude Code CLI (Local)",
   "backend.providerPreset.displayName.opencode-cli": "OpenCode CLI (Local)",
-  "backend.providerPreset.displayName.dsh-cli": "DeepSeek Harness CLI (Local)",
+  "backend.providerPreset.displayName.dsh-cli": "DeepSeek Harness Headless (Local)",
   "backend.providerPreset.displayName.lmstudio": "LM Studio (Local)",
   "backend.providerPreset.displayName.minimax-cn": "MiniMax (China)",
   "backend.providerPreset.displayName.minimax-global": "MiniMax (Global)",

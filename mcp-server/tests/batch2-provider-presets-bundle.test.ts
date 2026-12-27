@@ -40,7 +40,7 @@ const LEGACY_PRESETS = [
   ["gemini-cli", "Gemini CLI (本地)", "local", "gemini-cli", "http://127.0.0.1/gemini-cli", undefined, undefined, true],
   ["claude-cli", "Claude Code CLI (本地)", "local", "claude-cli", "http://127.0.0.1/claude-cli", undefined, undefined, true],
   ["opencode-cli", "OpenCode CLI (本地)", "local", "opencode-cli", "http://127.0.0.1/opencode-cli", undefined, undefined, true],
-  ["dsh-cli", "DeepSeek Harness CLI (本地)", "local", "dsh-cli", "http://127.0.0.1/dsh-cli", undefined, undefined, true],
+  ["dsh-cli", "DeepSeek Harness Headless (本地)", "local", "dsh-cli", "http://127.0.0.1/dsh-cli", undefined, undefined, true],
   ["ollama", "Ollama (本地)", "local", "openai-completions", "http://127.0.0.1:11434/v1", undefined, undefined, true],
   ["lmstudio", "LM Studio (本地)", "local", "openai-completions", "http://127.0.0.1:1234/v1", undefined, undefined, true],
   ["vllm", "vLLM (本地)", "local", "openai-completions", "http://127.0.0.1:8000/v1", undefined, undefined, true],

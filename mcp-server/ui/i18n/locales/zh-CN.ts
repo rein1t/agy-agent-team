@@ -218,7 +218,7 @@ export const ZH_CN = {
   "backend.providerPreset.displayName.gemini-cli": "Gemini CLI (本地)",
   "backend.providerPreset.displayName.claude-cli": "Claude Code CLI (本地)",
   "backend.providerPreset.displayName.opencode-cli": "OpenCode CLI (本地)",
-  "backend.providerPreset.displayName.dsh-cli": "DeepSeek Harness CLI (本地)",
+  "backend.providerPreset.displayName.dsh-cli": "DeepSeek Harness Headless (本地)",
   "backend.providerPreset.displayName.lmstudio": "LM Studio (本地)",
   "backend.providerPreset.displayName.minimax-cn": "MiniMax (国内)",
   "backend.providerPreset.displayName.minimax-global": "MiniMax (国际)",

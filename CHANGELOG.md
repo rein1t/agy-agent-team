@@ -4,6 +4,25 @@
 
 This file records notable changes to Agent Team, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.4.0
+
+These are the changes in 1.4.0. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
+
+### Added
+
+- **Local CLI providers**: Added six adapters for external members: `codex-cli`, `agy-cli`, `gemini-cli`, `claude-cli`, `opencode-cli`, and `dsh-cli`. They share binary resolution, process handling, JSONL streaming, prompt construction, protocol metadata, and an adapter registry in `mcp-server/src/external/cli/`. The board streams transcript events as they arrive, and members can resume a CLI session across turns within the same MCP process. Read-only and review turns use adapter-specific restrictions and fail on reported violations or incomplete streams; these checks do not replace host isolation or enforce Agent Team write scopes. Adapters declare model and effort support: Gemini and DeepSeek Harness ignore effort overrides, and DeepSeek Harness accepts only `default`, using its own model configuration. Windows process handling supports paths with spaces and resolves `cmd.exe` and `taskkill.exe` from the host's System32 directory rather than `PATH` or `COMSPEC`.
+- **Local CLI configuration and usage**: `models.json` entries for CLI providers require a loopback URL and reject `apiKey` and `apiKeyEnv`; the URL identifies a local adapter rather than an HTTP target. Child processes receive allowlisted host environment variables, with per-provider additions. The Claude Code adapter forwards relay settings and redacts forwarded API key and auth token values, and reports cache-creation tokens as `cacheWrite`.
+- **Local CLI model discovery**: `agy-cli` runs `agy models`, `gemini-cli` runs `gemini models -o json`, and `opencode-cli` runs `opencode models --pure --verbose`. `codex-cli` safely reads up to 2 MiB from `models_cache.json` under `CODEX_HOME` (if fully qualified) or `~/.codex`; if the cache has no usable entries, it returns only `default`. CLI catalogs share filtering for known secrets and credential-like strings and are capped at 256 models. Static fallback lists contain only `default`, except for `claude-cli`, which retains the `default`, `sonnet`, `opus`, and `haiku` aliases.
+- **Marketplace release manifest**: Added `agy-market.json` with `schemaVersion: 1`, Windows, macOS, and Linux platforms, categories, and tags. It declares `agent-team.tar.gz` as the prebuilt release asset. `scripts/package_release.py` includes the manifest in its allowlist for both archives. Archive tests check the packaged manifest and verify that a missing manifest produces no artifacts.
+
+### Changed
+
+- **Project license**: Restored the standard MIT License in place of `MITNC-1.0`, with matching updates to `LICENSE`, `package.json`, `package-lock.json`, both READMEs, and `THIRD_PARTY_NOTICES.md`.
+- **Shared CLI integration and Codex compatibility**: Replaced Codex-specific handling in shared runtime, settings, and documentation with protocol-based handling. The runtime uses `cliSessionId` instead of `codexThreadId` and clears it when switching away from CLI or between CLI protocols. The browser uses `protocol-metadata.ts` without pulling in process adapters or `node:*` imports. A version probe enables `--effort`, `--web-search disabled` for read-only turns, and `--sandbox` for new sessions on Codex CLI `0.180.0` and later. Older or unrecognized versions use `-c` overrides; resumed sessions also use `-c` for the sandbox setting.
+- **Gemini CLI workspace trust**: The adapter sets `GEMINI_CLI_TRUST_WORKSPACE=true` in the child environment for workspaces and worktrees already approved by Agent Team. Read-only turns still use `--approval-mode plan`.
+- **Settings and documentation**: Model Settings offers 10 protocol choices, including presets for all six local CLIs, and shows `cli_unavailable` diagnostics across CLI providers. The preset dropdown uses Local and Cloud `<optgroup>` headers that update when the language changes. Option labels drop the `· <category>` suffix but keep disambiguating parentheses; all six local CLI names use `(Local)` in English and `(本地)` in Simplified Chinese. Verified 1,566 locale keys for English and Simplified Chinese. Updated both READMEs and `skills/agent-team/references/hooks-and-cli.md` while keeping `SKILL.md` under 10,000 bytes.
+- **Release metadata**: Synchronized version declarations to `1.4.0`.
+
 ## 1.3.0
 
 These are the changes in 1.3.0. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
