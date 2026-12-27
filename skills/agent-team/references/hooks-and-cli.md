@@ -136,6 +136,18 @@ node "ENTRY" --board complete "WORKSPACE" "BOARD" "TASK" REVISION "CALLER" "EVID
   regardless of transport; if the sandbox cannot read the entry or board,
   report the exact error rather than bypassing controls.
 
+## Codex CLI trust boundaries
+
+`codex-cli` uses the installed, signed-in Codex CLI with a keyless loopback
+Base URL. Its members do not get built-in `team_task_*` or `team_send_message`
+tools. Codex executes its own tools outside `RuntimeTools.beforeToolCall`:
+Agent Team does not enforce task write scopes or dangerous-command guards on
+those calls. Read-only and review members may still run shell commands inside
+Codex's read-only sandbox; file changes, MCP tool calls and web search fail the
+turn. Strongly prefer `workspace_mode: "worktree"` for writable Codex members.
+Each `codex exec` counts as one runtime turn, and `codexThreadId` is not persisted
+across MCP process restarts.
+
 ## Troubleshooting
 
 - **Missing board tools on a native teammate**: use the `--board` CLI fallback
