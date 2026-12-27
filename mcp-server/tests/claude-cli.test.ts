@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { claudeAdapter as adapter, buildClaudeChildEnv as childEnv, buildClaudeCliArgs as args, resolveClaudeBinary as resolveBinary } from "../src/external/cli/adapters/claude.js";
+import * as binary from "../src/external/cli/binary.js";
 import { MAX_LINE } from "../src/external/cli/jsonl-stream.js";
 import type { CliMember } from "../src/external/cli/prompt.js";
 import { ConfiguredJsonError } from "../src/external/provider-diagnostic.js";
@@ -83,14 +84,30 @@ it("validates target, model IDs, and fallback models", async () => {
   expect(adapter.fallbackModels().map(({ id }) => id)).toEqual(["default", "sonnet", "opus", "haiku"]);
 });
 
+const readOnlyArgs = ["--permission-mode", "plan", "--permission-prompts", "none", "--strict-mcp-config", "--disable-slash-commands",
+  "--tools", "Read,Glob,Grep,LS", "--disallowedTools", "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,PowerShell,MultiEdit,Agent,ExitPlanMode"];
+
 it("builds exact fresh writable and resumed read-only arguments", () => {
   expect(args({ modelId: "inherit", reasoningEffort: "off" })).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--permission-prompts", "none"]);
   expect(args({ modelId: "fixture-model", reasoningEffort: "minimal", readOnly: true, sessionId: "session-1" })).toEqual([
-    "-p", "--output-format", "stream-json", "--verbose", "--model", "fixture-model", "--effort", "low", "--resume", "session-1",
-    "--permission-mode", "plan", "--permission-prompts", "none", "--strict-mcp-config", "--disable-slash-commands",
-    "--disallowedTools", "Edit,Write,NotebookEdit,WebFetch,WebSearch",
+    "-p", "--output-format", "stream-json", "--verbose", "--model", "fixture-model", "--effort", "low", "--resume", "session-1", ...readOnlyArgs,
   ]);
   expect(args({ reasoningEffort: "max" })).toContain("max");
+});
+
+it("rejects tampered comma-separated tool arguments", async () => {
+  const assertArgs = vi.spyOn(binary, "assertCliArguments");
+  try {
+    fixture(init, result);
+    expect((await run({ readOnly: true })).message.stopReason).toBe("stop");
+    const policy = assertArgs.mock.calls[0]?.[1];
+    if (!policy) throw new Error("Claude Code CLI did not validate arguments.");
+    for (const [flag, value] of [["--tools", "Read,Write"], ["--disallowedTools", "Edit,Write"]] as const) {
+      const tampered = args({ readOnly: true });
+      tampered[tampered.indexOf(flag) + 1] = value;
+      expect(() => binary.assertCliArguments(tampered, policy)).toThrow("Invalid Claude Code CLI command argument.");
+    }
+  } finally { assertArgs.mockRestore(); }
 });
 
 it("allowlists child environment keys", () => {
@@ -191,7 +208,7 @@ it.skipIf(!WINDOWS)("runs a Windows shim with read-only isolation flags and stdi
   writeFileSync(shim, `@"${process.execPath}" "${file}" %*\r\n`);
   const out = await run({ env: { ...process.env, [BIN]: shim }, readOnly: true });
   expect(out.message.stopReason).toBe("stop");
-  expect(received().args).toEqual(args({ readOnly: true }));
+  expect(received().args).toEqual(["-p", "--output-format", "stream-json", "--verbose", ...readOnlyArgs]);
   expect(received().stdin).toContain(prompt);
 });
 
