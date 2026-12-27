@@ -17,10 +17,9 @@ import type { ExternalProtocol } from '../src/external/config.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const modelEntry = fileURLToPath(new URL('../src/external/model-factory.ts', import.meta.url));
-// Captured from the eager ListTools definitions before Batch 4. Normalize object
-// key order, but preserve tool/enum order, defaults, annotations and all metadata.
-// Later additions are asserted explicitly, outside the legacy digest.
-const EAGER_TOOL_DIGEST = '7f4af95f8f80435d3408067b46bbf2d97d7db3a2b1aec1d9fd6ac07cde7b2e25';
+// Snapshot of the merged ListTools definitions. Normalize object key order, but
+// preserve tool/enum order, defaults, annotations and all metadata.
+const EAGER_TOOL_DIGEST = '1be62981b58364489b328af21e6dae73e29257bc4cbfa397f241a8223eb7b5d0';
 const protocols = [
   ['openai-completions', 'openai'], ['openai-responses', 'openai'],
   ['anthropic-messages', 'anthropic'], ['google-generative-ai', 'google'],
@@ -226,14 +225,7 @@ it('starts CLI and stdio without exporting schemas; caches the exact 61 schemas 
       type: 'string', enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
     });
     expect(switchModel?.inputSchema.required ?? []).not.toContain('reasoning_effort');
-    const legacyTools = first.tools.filter(tool => !summaryTools.has(tool.name)).map(tool => {
-      if (tool !== switchModel) return tool;
-      const properties = { ...tool.inputSchema.properties };
-      delete properties.reasoning_effort;
-      return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
-    });
-    expect(legacyTools).toHaveLength(59);
-    expect(digest(legacyTools)).toBe(EAGER_TOOL_DIGEST);
+    expect(digest(first.tools)).toBe(EAGER_TOOL_DIGEST);
     for (const [name, visibility] of summaryTools) {
       expect(first.tools.find(tool => tool.name === name)).toMatchObject({
         annotations: { readOnlyHint: true }, _meta: { ui: { visibility: [visibility] } },

@@ -226,6 +226,7 @@ export class RuntimeMetering {
     addUsage(source.promptUsage, usage);
     const bucket = this.usageBucket(record, source.modelAlias, source.protocol);
     addUsage(bucket.usage, usage);
+    if (source.protocol === "codex-cli") return;
     const input = nonNegativeFiniteNumber(usage.input);
     const output = nonNegativeFiniteNumber(usage.output);
     const cacheRead = usage.cacheRead === undefined ? 0 : nonNegativeFiniteNumber(usage.cacheRead);
@@ -419,7 +420,7 @@ export class RuntimeMetering {
     messages: AgentMessage[],
     signal?: AbortSignal,
   ): Promise<AgentMessage[]> {
-    if (record.killed || record.agent === null) return messages;
+    if (record.killed || record.agent === null || record.protocol === "codex-cli") return messages;
     const { threshold } = computeCompactionThreshold(record.config.contextWindow, record.policy);
     const estimated = estimateTranscriptTokens(messages);
     if (estimated < threshold) return messages;
@@ -514,6 +515,7 @@ export class RuntimeMetering {
   }
 
   reserveOverflowRecovery(record: MemberRecord): boolean {
+    if (record.protocol === "codex-cli") return false;
     if (record.overflowRecovery !== undefined) return true;
     if (this.deps.isClosed() || record.killed || record.agent === null || record.reviewTaskId !== undefined ||
         record.status !== "failed" || record.budgetReached || record.compactionFailed ||

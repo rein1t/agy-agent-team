@@ -139,6 +139,7 @@ describe("quick tool preset buttons in the live model editor (R21)", () => {
     textContent = "";
     type = "";
     value = "";
+    name = "";
     placeholder = "";
     checked = false;
     disabled = false;
@@ -218,6 +219,24 @@ describe("quick tool preset buttons in the live model editor (R21)", () => {
     createElement(tag: string): MiniNode { return new MiniNode(tag, this); }
   }
 
+  function mountPanel(doc: MiniDoc) {
+    const vmCtx = createContext({
+      document: doc,
+      Element: MiniNode,
+      HTMLElement: MiniNode,
+      AbortController,
+      URL,
+      window: {
+        matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+        devicePixelRatio: 1,
+        visualViewport: { scale: 1, addEventListener() {}, removeEventListener() {} },
+      },
+    });
+    const parseInVm = new Script("(text) => JSON.parse(text)").runInContext(vmCtx) as (text: string) => Record<string, unknown>;
+    const panelApi = new Script(bundleText + "\nModelSettings;").runInContext(vmCtx) as Helpers;
+    return { panelApi, parseInVm };
+  }
+
   it("updates draft checkboxes, isDirty and inherited-tool save payload without auto-saving", async () => {
     const doc = new MiniDoc();
     const root = new MiniNode("div", doc);
@@ -239,20 +258,7 @@ describe("quick tool preset buttons in the live model editor (R21)", () => {
         credential: { configured: true, keyPreview: "••••••••", envDetected: false },
       }],
     };
-    const vmCtx = createContext({
-      document: doc,
-      Element: MiniNode,
-      HTMLElement: MiniNode,
-      AbortController,
-      URL,
-      window: {
-        matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
-        devicePixelRatio: 1,
-        visualViewport: { scale: 1, addEventListener() {}, removeEventListener() {} },
-      },
-    });
-    const parseInVm = new Script("(text) => JSON.parse(text)").runInContext(vmCtx) as (text: string) => Record<string, unknown>;
-    const panelApi = new Script(bundleText + "\nModelSettings;").runInContext(vmCtx) as Helpers;
+    const { panelApi, parseInVm } = mountPanel(doc);
 
     const call = vi.fn(async (name: string, args: Record<string, unknown>) => {
       if (name === "team_ui_models_list") {
@@ -321,6 +327,74 @@ describe("quick tool preset buttons in the live model editor (R21)", () => {
     expect(savedPayloads).toHaveLength(2);
     const secondModel = ((savedPayloads[1]!.draft as { models: Array<Record<string, unknown>> }).models)[0]!;
     expect(secondModel.allowedTools).toEqual([...helpers.READ_ONLY_TOOLS]);
+    panel.dispose();
+  });
+
+  async function openGlobalDraft() {
+    const doc = new MiniDoc();
+    const root = new MiniNode("div", doc);
+    const { panelApi, parseInVm } = mountPanel(doc);
+    const probes: Record<string, unknown>[] = [];
+    const panel = panelApi.createModelSettingsPanel(root, async (name, args) => {
+      if (name === "team_ui_models_list") return parseInVm('{"legacyCount":0,"presets":[],"providers":[]}');
+      expect(name).toBe("team_ui_models_test");
+      probes.push(args);
+      return parseInVm('{"ok":true,"modelCount":1}');
+    });
+    const button = (action: string) => root.querySelectorAll("button").find(node => node.dataset.action === action)!;
+    panel.update("global", true, "credential-origin");
+    await setImmediate();
+    button("add-provider").click();
+    const control = (name: string) => root.querySelectorAll("input, select").find(node => node.name === name)!;
+    const update = (name: string, value: string, event = "input") => {
+      const input = control(name);
+      input.value = value;
+      input.dispatch(event);
+    };
+    update("id", "custom");
+    update("displayName", "Custom provider");
+    update("baseUrl", "https://a.example.invalid/v1");
+    update("apiKeyEnv", "PROVIDER_A_ENV");
+    const testConnection = async () => {
+      button("test-connection").click();
+      await setImmediate();
+    };
+    return { panel, probes, control, update, testConnection };
+  }
+
+  it.each(["", "not a URL"])("preserves ENV origin binding across an HTTP protocol switch with URL %j", async address => {
+    const { panel, probes, control, update, testConnection } = await openGlobalDraft();
+    expect(control("protocol").value).toBe("openai-completions");
+    update("baseUrl", address);
+    update("protocol", "openai-responses", "change");
+    expect(control("apiKeyEnv").value).toBe("PROVIDER_A_ENV");
+    update("baseUrl", "https://b.example.invalid/v1");
+    expect(control("apiKeyEnv").value).toBe("");
+    await testConnection();
+    expect(probes).toEqual([]);
+    update("apiKeyEnv", "PROVIDER_B_ENV");
+    await testConnection();
+    expect(probes).toMatchObject([{ scope: "global", draft: {
+      protocol: "openai-responses", baseUrl: "https://b.example.invalid/v1", apiKeyEnv: "PROVIDER_B_ENV",
+    } }]);
+    panel.dispose();
+  });
+
+  it("clears the ENV when switching into Codex and accepts a new HTTP credential when switching back", async () => {
+    const { panel, probes, control, update, testConnection } = await openGlobalDraft();
+    update("baseUrl", "");
+    update("protocol", "codex-cli", "change");
+    expect(control("apiKeyEnv")).toMatchObject({ value: "", disabled: true });
+    await testConnection();
+    expect(probes).toMatchObject([{ draft: { protocol: "codex-cli", baseUrl: "http://127.0.0.1/codex-cli" } }]);
+    expect(probes[0]!.draft).not.toHaveProperty("apiKeyEnv");
+    update("protocol", "openai-responses", "change");
+    update("baseUrl", "https://b.example.invalid/v1");
+    expect(control("apiKeyEnv")).toMatchObject({ value: "", disabled: false });
+    update("apiKeyEnv", "PROVIDER_B_ENV");
+    await testConnection();
+    expect(probes).toHaveLength(2);
+    expect(probes[1]!.draft).toMatchObject({ protocol: "openai-responses", apiKeyEnv: "PROVIDER_B_ENV" });
     panel.dispose();
   });
 });

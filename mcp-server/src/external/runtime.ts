@@ -198,6 +198,7 @@ export class ExternalRuntime {
       boardState,
       loadRegistry,
       noteActivity,
+      batchActivity: (state) => this.batchActivity(state),
       markDirty,
       flushActivity: (state) => this.flushActivity(state),
       notifyWaiters,
@@ -332,6 +333,7 @@ export class ExternalRuntime {
   }
 
   private canReadLiveTranscript(record: MemberRecord | undefined): record is MemberRecord & { agent: Agent } {
+    if (record?.protocol === "codex-cli" || record?.transcriptDiverged === true) return false;
     // A context summary or a reconstructed prompt has no transcript index. Once
     // the model history diverges from the journal, use its actual stable cursors
     // even while streaming. The journal read flushes completed turns first.
@@ -593,10 +595,22 @@ export class ExternalRuntime {
 
   private loadRegistry(state: BoardState, configWorkspaceRoot?: string): ModelRegistry {
     const workspaceRoot = configWorkspaceRoot ?? state.workspaceRoot;
-    const options: { globalConfigPath?: string; env: NodeJS.ProcessEnv } = { env: this.env };
-    if (this.globalConfigPath !== undefined) options.globalConfigPath = this.globalConfigPath;
-    const registry = loadModelRegistry(workspaceRoot, options);
-    state.redact = createWebRedactor({ workspaceRoot, env: this.env }, registry.redact);
+    const rules: string[] = [];
+    const observeRules = (fingerprint: string) => { rules.push(fingerprint); };
+    // Pin named model ENV lookups for this load, so getApiKey cannot add a
+    // credential that was not covered by the observed model rules.
+    const modelValues = new Map<PropertyKey, unknown>();
+    const env = new Proxy(this.env, {
+      get(target, key) {
+        if (!modelValues.has(key)) modelValues.set(key, Reflect.get(target, key));
+        return modelValues.get(key);
+      },
+    });
+    const registry = loadModelRegistry(workspaceRoot, {
+      env, observeRules, ...(this.globalConfigPath === undefined ? {} : { globalConfigPath: this.globalConfigPath }),
+    });
+    state.redact = createWebRedactor({ workspaceRoot, env: this.env }, registry.redact, observeRules);
+    state.redactionRules = JSON.stringify(rules);
     return registry;
   }
 
@@ -658,11 +672,16 @@ export class ExternalRuntime {
     if (record.activityLogs.length > MAX_ACTIVITY_LOGS) {
       record.activityLogs = record.activityLogs.slice(-MAX_ACTIVITY_LOGS);
     }
-    const board = record.state;
-    this.markDirty(board);
     if (this.activityClosing || state === "completed" || state === "error" || state === "blocked" || state === "idle") {
-      void this.flushActivity(board);
-    } else if (!this.activityTimers.has(board)) {
+      this.scheduleActivity(record.state);
+    } else {
+      this.batchActivity(record.state);
+    }
+  }
+
+  private batchActivity(board: BoardState): void {
+    this.markDirty(board);
+    if (!this.activityTimers.has(board)) {
       // Anchor the window to the first event, so a busy stream cannot keep
       // delaying the write. Explicit flushes cancel this timer immediately.
       const timer = setTimeout(() => { void this.flushActivity(board); }, ACTIVITY_BATCH_MS);

@@ -1,6 +1,7 @@
 import { TeamError } from "../types.js";
 
 const MESSAGES = {
+  cli_unavailable: "Codex CLI could not start. Install it or set AGENT_TEAM_CODEX_BIN to its executable.",
   timeout: "Provider request timed out or was cancelled.",
   blocked: "Provider endpoint resolved to a blocked private or reserved network address.",
   dns: "Could not resolve the provider endpoint hostname.",

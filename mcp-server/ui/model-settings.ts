@@ -64,8 +64,10 @@ export interface ModelSettingsPanel {
   dispose(): void;
 }
 
-const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google"] as const;
-const PROTOCOL_LABELS: Record<Protocol, string> = {
+const PROTOCOLS = ["openai-completions", "openai-responses", "anthropic", "google", "codex-cli"] as const;
+const CODEX_BASE_URL = "http://127.0.0.1/codex-cli";
+const PROTOCOL_LABELS: Record<Protocol, SettingsCopy> = {
+  "codex-cli": () => t("backend.providerPreset.displayName.codex-cli"),
   "openai-completions": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",
@@ -541,7 +543,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     const state = el("span", `ms-credential${ready ? " ms-detected" : ""}`, label);
     const auth = () => local ? t("modelSettings.credentialBadge.auth") : credential.envDetected ? t("modelSettings.credentialBadge.auth2", { envVar: credential.envVar ?? "" }).trim()
       : credential.keyPreview ? t("modelSettings.credentialBadge.auth3", { keyPreview: credential.keyPreview }) : credential.envVar ? t("modelSettings.credentialBadge.auth4", { envVar: credential.envVar }) : t("modelSettings.credentialBadge.auth5");
-    bindSettingsCopy(state, "title", () => `${auth()} · ${PROTOCOL_LABELS[provider.protocol]} · ${provider.baseUrl}`);
+    bindSettingsCopy(state, "title", () => `${auth()} · ${resolveSettingsCopy(PROTOCOL_LABELS[provider.protocol])} · ${provider.baseUrl}`);
     return state;
   }
 
@@ -653,7 +655,7 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
 
   function updateCredential(target: Editor): void {
     const url = currentUrl(target.baseUrl.value);
-    const local = !!url && loopback(url.hostname);
+    const local = target.protocol.value === "codex-cli" || (!!url && loopback(url.hostname));
     const env = target.apiKeyEnv.value.trim();
     const stored = target.existing?.credential;
     const sameOrigin = !!url && !!target.existing && url.origin === currentUrl(target.existing.baseUrl)?.origin;
@@ -862,13 +864,13 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     // ENV entered without an address binds to the first valid origin. An ENV
     // belonging to an already-selected source must not follow manual URL edits.
     let envOrigin = typedOrigin;
-    const onConnectionChange = (manualAddressEdit = false): void => {
+    const onConnectionChange = (preserveEnvBinding = false): void => {
       const origin = currentUrl(baseUrl.value)?.origin;
       if (origin !== typedOrigin) {
         password.value = "";
         clearKey.checked = false;
       }
-      if (!manualAddressEdit) {
+      if (!preserveEnvBinding) {
         envOrigin = origin;
         target.envClearedForOrigin = false;
       } else if (origin !== undefined) {
@@ -985,7 +987,18 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
     const onAddressEdit = () => onConnectionChange(true);
     baseUrl.addEventListener("input", onAddressEdit);
     baseUrl.addEventListener("change", onAddressEdit);
-    protocol.addEventListener("change", () => closePicker(target));
+    protocol.addEventListener("change", () => {
+      const keyless = target.mode === "custom" && protocol.value === "codex-cli";
+      if (keyless) {
+        const url = currentUrl(baseUrl.value);
+        if (!url || !loopback(url.hostname)) baseUrl.value = CODEX_BASE_URL;
+        apiKeyEnv.value = "";
+      }
+      clearFieldIssue(target);
+      // A protocol-only change does not replace the HTTP credential's origin.
+      onConnectionChange(!keyless);
+      invalidateProbe(target);
+    });
     const onEnvEdit = (): void => {
       envOrigin = currentUrl(baseUrl.value)?.origin;
       target.envClearedForOrigin = false;
@@ -1415,6 +1428,9 @@ export function createModelSettingsPanel(root: HTMLElement, call: Call, onStateC
       throw new FormIssue(() => t("modelSettings.requestEditor.copy5"), target.baseUrl);
     }
     const local = loopback(url.hostname);
+    if (protocol === "codex-cli" && !local) {
+      throw new FormIssue(() => t("modelSettings.requestEditor.codexLoopback"), target.baseUrl);
+    }
     if (url.username || url.password || baseUrl.includes("?") || baseUrl.includes("#") || /^https?:\/\/[^/?#]*@/iu.test(baseUrl) || (!local && url.protocol !== "https:")) {
       throw new FormIssue(() => t("modelSettings.requestEditor.copy6"), target.baseUrl);
     }

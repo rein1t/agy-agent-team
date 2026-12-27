@@ -71,6 +71,7 @@ const PROTOCOLS: readonly ExternalProtocol[] = [
   "openai-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "codex-cli",
 ];
 const ACTIVITY_STATE_SET: ReadonlySet<string> = new Set<ActivityState>([
   "idle",

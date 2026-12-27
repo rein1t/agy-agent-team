@@ -106,6 +106,7 @@ const EXTERNAL_PROTOCOLS = [
   "openai-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "codex-cli",
 ];
 
 interface PlanSummary {

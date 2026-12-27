@@ -73,6 +73,7 @@ import {
   type ReasoningEffort,
 } from "./config.js";
 import { isLoopbackHost } from "./configured-json.js";
+import { createCodexStreamFn } from "./codex-cli-adapter.js";
 import { TeamError } from "../types.js";
 
 /**
@@ -132,6 +133,7 @@ const PROTOCOLS: readonly ExternalProtocol[] = Object.freeze([
   "openai-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "codex-cli",
 ]);
 const PROTOCOL_SET: ReadonlySet<string> = new Set(PROTOCOLS);
 
@@ -160,15 +162,16 @@ interface ExternalAdapter {
   ): AssistantMessageEventStream;
 }
 
-const loadAdapters: Readonly<Record<ExternalProtocol, () => Promise<ExternalAdapter>>> = {
+type HttpProtocol = Exclude<ExternalProtocol, "codex-cli">;
+const loadAdapters: Readonly<Record<HttpProtocol, () => Promise<ExternalAdapter>>> = {
   "openai-completions": () => import("@earendil-works/pi-ai/api/openai-completions"),
   "openai-responses": () => import("@earendil-works/pi-ai/api/openai-responses"),
   "anthropic-messages": () => import("@earendil-works/pi-ai/api/anthropic-messages"),
   "google-generative-ai": () => import("@earendil-works/pi-ai/api/google-generative-ai"),
 };
-const adapterLoads: Partial<Record<ExternalProtocol, ExternalAdapter | Promise<ExternalAdapter>>> = {};
+const adapterLoads: Partial<Record<HttpProtocol, ExternalAdapter | Promise<ExternalAdapter>>> = {};
 
-function loadAdapter(protocol: ExternalProtocol): ExternalAdapter | Promise<ExternalAdapter> {
+function loadAdapter(protocol: HttpProtocol): ExternalAdapter | Promise<ExternalAdapter> {
   // Memoize before awaiting so even different models share the first load. An
   // individual request's cancellation never cancels another request's load.
   return adapterLoads[protocol] ??= loadAdapters[protocol]().then(adapter => (adapterLoads[protocol] = adapter));
@@ -440,7 +443,7 @@ function buildModel(config: ResolvedConfig): Model<Api> {
     baseUrl: config.baseUrl,
     input: ["text"],
     cost:
-      config.pricing === undefined
+      config.protocol === "codex-cli" || config.pricing === undefined
         ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
         : {
             input: config.pricing.input,
@@ -597,8 +600,17 @@ export function createExternalModel(config: ExternalModelConfig, apiKey: string)
   const resolved = readConfig(config);
   const endpoint = new URL(resolved.baseUrl);
   const keyless = apiKey === "" && isLoopbackHost(endpoint.hostname);
+  if (resolved.protocol === "codex-cli" && !keyless) {
+    throw configError(resolved.alias, "protocol", "codex-cli requires a keyless loopback endpoint");
+  }
   const boundApiKey = keyless ? KEYLESS_SDK_MARKER : readApiKey(apiKey, resolved.alias);
   const model = buildModel(resolved);
+  const protocol = resolved.protocol;
+  if (protocol === "codex-cli") {
+    return { model, streamFn: createCodexStreamFn(model, {
+      cwd: process.cwd(), env: process.env, name: config.alias, reasoningEffort: resolved.reasoning,
+    }) };
+  }
   const origin = endpoint.origin;
 
   const streamFn: StreamFn = (_requestedModel, context, options) => {
@@ -636,7 +648,7 @@ export function createExternalModel(config: ExternalModelConfig, apiKey: string)
         return failedStream(requestModel, signal, "Could not start the external model request.");
       }
     };
-    const adapter = loadAdapter(resolved.protocol);
+    const adapter = loadAdapter(protocol);
     // StreamFn accepts both shapes; after the first load retain the synchronous path.
     return adapter instanceof Promise
       ? adapter.then(start, () => failedStream(requestModel, signal, "Could not load the external model adapter."))

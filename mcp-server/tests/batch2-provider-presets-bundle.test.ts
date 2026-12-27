@@ -35,6 +35,7 @@ const LEGACY_PRESETS = [
   ["openrouter", "OpenRouter", "gateway", "openai-completions", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "openrouter"],
   ["vercel-ai-gateway", "Vercel AI Gateway", "gateway", "openai-completions", "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", "vercel-ai-gateway"],
   ["cloudflare-ai-gateway", "Cloudflare AI Gateway", "gateway", "openai-completions", "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/compat", "CLOUDFLARE_API_TOKEN", "cloudflare-ai-gateway"],
+  ["codex-cli", "Codex CLI (本地订阅)", "local", "codex-cli", "http://127.0.0.1/codex-cli", undefined, undefined, true],
   ["ollama", "Ollama (本地)", "local", "openai-completions", "http://127.0.0.1:11434/v1", undefined, undefined, true],
   ["lmstudio", "LM Studio (本地)", "local", "openai-completions", "http://127.0.0.1:1234/v1", undefined, undefined, true],
   ["vllm", "vLLM (本地)", "local", "openai-completions", "http://127.0.0.1:8000/v1", undefined, undefined, true],
@@ -53,7 +54,12 @@ async function legacyPresets(): Promise<ProviderPreset[]> {
     id, displayName, category: CATEGORY_NAMES[category], protocol, baseUrl, apiKeyEnv,
     category_i18n: { key: `backend.providerPreset.category.${category}` },
     ...(localizeName ? { displayName_i18n: { key: `backend.providerPreset.displayName.${id}` } } : {}),
-    models: provider === undefined ? [] : getBuiltinModels(provider)
+    models: id === "codex-cli" ? [
+      { id: "default", label: "Inherit ~/.codex/config.toml", contextWindow: 200_000, maxTokens: 32_768 },
+      ...["gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.3-codex", "gpt-5.2-codex"].map(id => ({
+        id, reasoningEffort: "high" as const, contextWindow: 200_000, maxTokens: 32_768,
+      })),
+    ] : provider === undefined ? [] : getBuiltinModels(provider)
       .filter(({ id }) => id.length > 0 && id.length <= 200 && !Array.from(id).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))
       .slice(0, 64)
       .map(({ id, name, contextWindow, maxTokens, reasoning }) => {

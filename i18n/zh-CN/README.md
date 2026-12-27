@@ -155,9 +155,10 @@ npm run build
 
 只使用原生成员可跳过本节。需要外部模型参与实现、调研或独立复核时：
 
-- **配置方式**：在 **设置 → 模型与联网 → 模型供应商** 中添加，或参照 [models.example.json](../../examples/models.example.json) 编辑 `~/.gemini/config/agent-team/models.json`（示例文件不会自动加载）。支持协议：`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`。优先使用 `apiKeyEnv`；环境变量在 MCP 启动时读取，修改后须重启 MCP。**切勿将密钥写入对话、任务、产物或代码仓库。**
+- **配置方式**：在 **设置 → 模型与联网 → 模型供应商** 中添加，或参照 [models.example.json](../../examples/models.example.json) 编辑 `~/.gemini/config/agent-team/models.json`（示例文件不会自动加载）。支持协议：`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`、`codex-cli`。远程供应商优先使用 `apiKeyEnv`；环境变量在 MCP 启动时读取，修改后须重启 MCP。**切勿将密钥写入对话、任务、产物或代码仓库。**
 - **项目级覆盖限制**：`.agent-team/models.json` 可新增别名或调整参数，但不能覆盖已有全局别名的 `baseUrl` / `apiKeyEnv` / `apiKey`；新别名只能引用已与目标 origin（协议、主机、端口）配对的环境变量。错误配置会被直接拒绝，不会静默回退。新增模型默认勾选全部工具，保存前请按需收紧；已有模型保留原配置。
 - **派发授权与最小权限**：派发前先用 `team_external_list_models` 核对别名与 origin，并取得用户对**具体项目、模型别名与端点**的明确许可。外部供应商会收到提示词、任务、消息和工具返回结果。请按最小权限配置 `allowed_tools`，只读/审阅成员设为 `read_only: true`，仅在可信项目中显式开放 `run_command`。工作区工具只约束路径，**不是操作系统沙箱**；Hooks 仅做辅助审计，不能替代宿主权限控制。
+- **Codex CLI（本地登录）**：安装并登录 Codex CLI，选择 **Codex CLI** 预设，或将 `codex-cli` 配置为无需密钥的本地回环 Base URL（如 `http://127.0.0.1/codex-cli`）。若找不到程序，将 `AGENT_TEAM_CODEX_BIN` 设为可执行文件路径并重启 MCP。Codex 成员没有内置的 `team_task_*` 或 `team_send_message` 工具。Codex 自己执行工具，不经过 `RuntimeTools.beforeToolCall`，所以 Agent Team 的任务写入范围和危险命令检查不适用。只读和审阅成员仍可在 Codex 的只读沙箱内运行 shell 命令；若检测到文件修改、MCP 工具调用或网页搜索，本轮将失败。**强烈建议可写 Codex 成员使用 `workspace_mode: "worktree"`。** 每次 `codex exec` 计为一个运行轮次，MCP 进程重启后不会保留 `codexThreadId`。
 - **预算控制**：可配置 `max_turns`、`max_total_tokens`、`max_cost_usd`（费用上限需配置模型单价）。用 `team_external_status` 查看 `prompt_usage`（本次）、`usage`（累计）与 `budget.exhausted`。加轮使用 `continue_turns`；追加 `continue_tokens` / `continue_cost_usd` 须经明确授权。加轮无法解除 Token、费用、验证或审阅阻塞。
 - **本机数据位置**：任务板状态存于项目 `.agent-team/`，全局配置存于 `~/.gemini/config/agent-team/`。不要手改或删除日志与状态文件；触发 `TEAM_STATE_CORRUPT` 时立即停止写入，并保留 `journal.jsonl` 与诊断信息。
 
