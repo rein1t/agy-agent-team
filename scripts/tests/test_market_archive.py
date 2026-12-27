@@ -42,7 +42,7 @@ EXPECTED_FILES = {
     "AVATAR-PACK-SPEC.md", "CHANGELOG.md", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md",
     "i18n/zh-CN/AVATAR-PACK-SPEC.md", "i18n/zh-CN/CHANGELOG.md", "i18n/zh-CN/README.md",
     "assets/logo.png", *SCREENSHOTS,
-    "agents/team-reviewer.md", "agents/team-worker.md", "examples/models.example.json",
+    "agents/team-reviewer.md", "agents/team-worker.md", "agy-market.json", "examples/models.example.json",
     "hooks.json", "mcp_config.json", "package.json", "plugin.json",
     "sidecars/team-wake/index.mjs", "sidecars/team-wake/sidecar.json",
     "skills/agent-team/SKILL.md", "skills/agent-team/references/hooks-and-cli.md",
@@ -134,9 +134,9 @@ class MarketArchiveTests(unittest.TestCase):
         self.put("skills/agent-team/SKILL.md", f"---\nname: agent-team\n---\n\n# Agent Team Protocol (v{VERSION})\n".encode())
 
     def build_fixture(self) -> dict[str, bytes]:
-        for relative in EXPECTED_FILES:
-            if relative != "package.json":
-                self.put(relative, f"market payload for {relative}\r\n".encode() + bytes((0, 255)))
+        for relative in EXPECTED_FILES - {"package.json", "agy-market.json"}:
+            self.put(relative, f"market payload for {relative}\r\n".encode() + bytes((0, 255)))
+        self.put("agy-market.json", (REPO / "agy-market.json").read_bytes())
         self.write_versions()
         self.put("scripts/verify-mcp.mjs", b"// fixture verifier; handshake is replaced in tests\n")
         return {path: (self.repo / path).read_bytes() for path in EXPECTED_FILES}
@@ -228,6 +228,15 @@ class MarketArchiveTests(unittest.TestCase):
             self.assertTrue(all(member.isfile() for member in members))
             tar_payload = {member.name: archive.extractfile(member).read() for member in members}
         self.assertEqual(tar_payload, zip_payload, "ZIP and TAR must carry byte-identical payloads")
+        self.assertEqual(json.loads(zip_payload["agy-market.json"]), {
+            "schemaVersion": 1,
+            "pluginRoot": ".",
+            "categories": ["productivity", "developer-tools"],
+            "tags": ["agent-team", "multi-agent", "task-board", "mcp-app", "sidecar"],
+            "platforms": ["win32", "darwin", "linux"],
+            "releaseAsset": "agent-team.tar.gz",
+            "preservePaths": [],
+        })
 
         for name, content in source.items():
             if name != "package.json":
