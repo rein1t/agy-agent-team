@@ -8,7 +8,6 @@ import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
 import { conservativeRedact, redactCredentialShapes } from "../../redaction-shapes.js";
-import { nonNegativeFiniteNumber } from "../../runtime-usage.js";
 import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { changedWorkspaceFile, CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
@@ -134,21 +133,22 @@ function agyEventParser(cwd: string, readOnly: boolean) {
       case "error": return failure(event);
       case "result": {
         terminal = true;
-        if (event.status === "error" || event.status === "failed" || event.is_error === true || event.error != null) return failure(event);
+        const res = isJsonObject(event.result) ? event.result : event;
+        if (/^(?:error|failed|failure)$/u.test(kind(res.status)) || res.is_error === true || res.error != null) return failure(res);
         if (calls.size) return malformed;
-        const usage = isJsonObject(event.usage) ? event.usage : {};
-        const finalText = text(event.result) || text(event.text) || text(event.message) || text(event.content) || reply;
+        const usage = isJsonObject(res.usage) ? res.usage : {};
+        const finalText = text(res.response) || text(res.result) || text(res.text) || text(res.message) || text(res.content) || text(event.text) || reply;
         const events: CliTurnEvent[] = [];
-        if (event.conversation_id !== undefined) events.push({ type: "session", id: event.conversation_id });
+        if (res.conversation_id !== undefined) events.push({ type: "session", id: res.conversation_id });
         if (finalText) events.push(item({ kind: "reply", text: finalText }));
+        // AGY includes thinking tokens in output_tokens.
         events.push({ type: "completed", usage: normalizeCliUsage({ input: usage.input_tokens, cacheRead: usage.cache_read_tokens,
-          output: (nonNegativeFiniteNumber(usage.output_tokens) ?? 0) + (nonNegativeFiniteNumber(usage.thinking_tokens) ?? 0) }) });
+          output: usage.output_tokens ?? usage.thinking_tokens }) });
         return events;
       }
       case "step_update": {
-        // Some updates put the fields directly on the event, others wrap them
-        // in a step, with separate structured tool/message payloads.
-        const step = isJsonObject(event.step) ? event.step : event;
+        // Updates may be flat or wrapped in step_update or step.
+        const step = isJsonObject(event.step_update) ? event.step_update : isJsonObject(event.step) ? event.step : event;
         const wrapped = step.tool_call ?? step.tool_use ?? step.tool_result ?? step.tool ?? step.item ?? step.message ?? step.content;
         const detail = isJsonObject(wrapped) ? wrapped : step;
         const types = [event.step_type, event.type, step.step_type, step.type, step.kind, detail.type, detail.kind].map(kind).filter(Boolean);
@@ -200,10 +200,11 @@ function agyEventParser(cwd: string, readOnly: boolean) {
         }
         const role = detail.role ?? step.role ?? event.role;
         if (role && role !== "assistant" && role !== "model") return;
+        const textDelta = text(step.text_delta);
         const delta = detail.delta ?? step.delta ?? event.delta;
-        const chunk = text(delta) || text(detail.text) || text(detail.content) || text(detail.message) || text(step.message);
-        if (chunk && (role || types.length === 0 || types.some(type => /assistant|message|text|reply|response/u.test(type)) || delta !== undefined)) {
-          if (delta === true || typeof delta === "string" || isJsonObject(delta) || types.some(type => type.endsWith("_delta"))) {
+        const chunk = textDelta || text(delta) || text(step.response) || text(detail.text) || text(detail.content) || text(detail.message) || text(step.message);
+        if (chunk && (textDelta || role || types.length === 0 || types.some(type => /assistant|message|text|reply|response/u.test(type)) || delta !== undefined)) {
+          if (textDelta || delta === true || typeof delta === "string" || isJsonObject(delta) || types.some(type => type.endsWith("_delta"))) {
             if (reply.length + chunk.length > MAX_LINE) return malformed;
             reply += chunk;
           } else reply = chunk;

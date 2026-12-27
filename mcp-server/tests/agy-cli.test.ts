@@ -105,7 +105,7 @@ it("captures the session, passes raw prompt natively with empty stdin, and norma
     { event: "step_update", step_type: "text_delta", delta: "world" }, result);
   const out = await run({ readOnly: true });
   expect(out.message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "hello world" }],
-    usage: { input: 13, cacheRead: 7, output: 9, totalTokens: 29 } });
+    usage: { input: 13, cacheRead: 7, output: 6, totalTokens: 26 } });
   expect(out.member.sessionId).toBe("session-1");
   expect(out.session).toHaveBeenCalledExactlyOnceWith("session-1");
   const content = out.transcript.mock.calls.map(([message]) => message.content[0]);
@@ -119,6 +119,38 @@ it("captures the session, passes raw prompt natively with empty stdin, and norma
   expect(received().args).toContain("--resume");
 });
 
+it("normalizes the AGY 1.6.4 plan-mode stream", async () => {
+  const conversation_id = "59ea29c1-0000-4000-8000-000000000000";
+  const step = { conversation_id, step_index: 2, step_type: "agent_response" };
+  const usage = { input_tokens: 31124, output_tokens: 141, thinking_tokens: 139, cache_read_tokens: 0, total_tokens: 31265 };
+  fixture({ event: "init", conversation_id, init: {} },
+    { event: "step_update", step_update: { ...step, state: "ACTIVE", text_delta: "OK" } },
+    { event: "step_update", step_update: { ...step, state: "DONE", text_delta: "\n", usage } },
+    { event: "result", result: { conversation_id, status: "SUCCESS", response: "OK\n", duration_seconds: 10.66, num_turns: 1, usage } });
+  const out = await run({ readOnly: true });
+  expect(out.message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "OK\n" }],
+    usage: { input: 31124, output: 141, cacheRead: 0, totalTokens: 31265 } });
+  expect(out.member.sessionId).toBe(conversation_id);
+  expect(out.session).toHaveBeenCalledExactlyOnceWith(conversation_id);
+});
+
+it("assembles wrapped response snapshots and deltas when the result has no text", async () => {
+  fixture({ event: "step_update", step_update: { step_type: "agent_response", response: "OK" } },
+    { event: "step_update", step_update: { step_type: "agent_response", text_delta: "!" } },
+    { event: "step_update", step_update: { step_type: "agent_response", text_delta: "\n" } },
+    { event: "result", result: { conversation_id: "session-1", status: "SUCCESS", usage: { thinking_tokens: 3 } } });
+  const out = await run({ readOnly: true });
+  expect(out.message).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "OK!\n" }], usage: { output: 3, totalTokens: 3 } });
+  expect(out.session).toHaveBeenCalledExactlyOnceWith("session-1");
+});
+
+it("fails on a nested terminal error without publishing a reply or session", async () => {
+  fixture(init, { event: "result", result: { status: "FAILED", message: "terminal failure", response: "not a reply" } });
+  const out = await run();
+  expect(out.message).toMatchObject({ stopReason: "error", content: [], errorMessage: /terminal failure/u });
+  expect(out.session).not.toHaveBeenCalled();
+});
+
 it("rejects a mismatched resume without publishing a session or reply", async () => {
   fixture(init, result);
   const out = await run({ sessionId: "different", readOnly: true });
@@ -128,6 +160,14 @@ it("rejects a mismatched resume without publishing a session or reply", async ()
 
 it.each(["write_file", "ApplyPatch", "edit_file", "mcp__tool", "web_search", "run_command"])("fails closed on %s in reviewer mode", async name => {
   fixture(init, { event: "step_update", step: { type: "tool_call", tool: { name, id: "unsafe" } } }, result);
+  const out = await run({ reviewer: true });
+  expect(out.message).toMatchObject({ stopReason: "error", content: [], errorMessage: /read-only violation/u });
+  expect(out.session).not.toHaveBeenCalled();
+  expect(out.transcript).not.toHaveBeenCalled();
+});
+
+it("fails closed on tool calls inside the step_update wrapper", async () => {
+  fixture(init, { event: "step_update", step_update: { step_type: "tool_call", tool_call: { name: "write_file", id: "unsafe" } } }, result);
   const out = await run({ reviewer: true });
   expect(out.message).toMatchObject({ stopReason: "error", content: [], errorMessage: /read-only violation/u });
   expect(out.session).not.toHaveBeenCalled();
@@ -184,8 +224,8 @@ it("rejects a command shim before passing a prompt", async () => {
 });
 
 it("prefers result text and clamps usage components independently", async () => {
-  fixture(init, { event: "step_update", type: "assistant_message", text: "draft" }, { event: "result", result: { text: "final answer" },
-    usage: { input_tokens: 5, cache_read_tokens: 99, output_tokens: -8, thinking_tokens: 4 } });
+  fixture(init, { event: "step_update", type: "assistant_message", text: "draft" }, { event: "result", result: { text: "final answer",
+    usage: { input_tokens: 5, cache_read_tokens: 99, output_tokens: -8, thinking_tokens: 4 } } });
   expect((await run()).message).toMatchObject({ content: [{ type: "text", text: "final answer" }],
-    usage: { input: 0, cacheRead: 5, output: 4, totalTokens: 9 } });
+    usage: { input: 0, cacheRead: 5, output: 0, totalTokens: 5 } });
 });

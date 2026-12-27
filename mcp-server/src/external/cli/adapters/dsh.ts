@@ -129,7 +129,11 @@ function failure(event: JsonObject): CliTurnEvent {
 }
 
 function dshUsage(usage: JsonObject): Usage {
-  const normalized = normalizeCliUsage({ input: usage.inputTokens, cacheRead: usage.cacheReadTokens, output: usage.outputTokens });
+  // DSH reports uncached input and cache hits separately.
+  const uncached = nonNegativeFiniteNumber(usage.inputTokens) ?? 0;
+  const cacheRead = nonNegativeFiniteNumber(usage.cacheReadTokens) ?? 0;
+  const output = nonNegativeFiniteNumber(usage.outputTokens) ?? 0;
+  const normalized = normalizeCliUsage({ input: uncached + cacheRead, cacheRead, output });
   return { ...normalized, totalTokens: nonNegativeFiniteNumber(usage.totalTokens) ?? normalized.totalTokens };
 }
 

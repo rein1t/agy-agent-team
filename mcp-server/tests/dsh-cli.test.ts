@@ -144,14 +144,14 @@ describe("dsh headless CLI stream", () => {
       { type: "tool_call", id: "call-1", tool: "read_file", input: { path: "a.ts" } },
       { type: "tool_result", tool_call_id: "call-1", result: "file contents" },
       { type: "text", text: "first " }, { type: "text", delta: "second " }, { type: "text", content: "third" },
-      { type: "status", usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16, cacheReadTokens: 3 } }, final,
+      { type: "status", usage: { inputTokens: 12, outputTokens: 4, totalTokens: 19, cacheReadTokens: 3 } }, final,
     ], stderr: JSON.stringify({ type: "session", sessionId: "fake-stderr-session" }) + "\nnot JSON" });
     const onSessionId = vi.fn();
     const onTranscriptMessage = vi.fn();
     const member = { cwd: root, env, name: "agent", reviewer: true, reasoningEffort: "high" as const, onSessionId, onTranscriptMessage,
       sessionId: undefined as string | undefined };
     expect(await run(member, { reasoning: "max" })).toMatchObject({
-      stopReason: "stop", content: [{ type: "text", text: "first second third" }], usage: { input: 9, output: 4, cacheRead: 3, totalTokens: 16 },
+      stopReason: "stop", content: [{ type: "text", text: "first second third" }], usage: { input: 12, output: 4, cacheRead: 3, totalTokens: 19 },
     });
     expect(member.sessionId).toBe("dsh-1");
     expect(onSessionId).toHaveBeenCalledExactlyOnceWith("dsh-1");
@@ -164,6 +164,14 @@ describe("dsh headless CLI stream", () => {
 
     expect(await run(member)).toMatchObject({ stopReason: "stop" });
     expect(invocation()).toMatchObject({ args: [...args("read-only"), "--session-id", "dsh-1", "-"], stdin: prompt });
+  });
+
+  it("preserves disjoint cached and uncached token counts from DSH step_end usage", async () => {
+    const usage = { inputTokens: 4923, cacheReadTokens: 5632, outputTokens: 3, totalTokens: 10558 };
+    const { env } = fixture({ events: [session, text, { type: "status", phase: "step_end", turn: 1, step: 1, usage }, final] });
+    expect(await run({ cwd: root, env, name: "agent" })).toMatchObject({
+      stopReason: "stop", usage: { input: 4923, cacheRead: 5632, output: 3, totalTokens: 10558 },
+    });
   });
 
   it.skipIf(!WINDOWS)("executes a nested .cmd path with two spaces, retaining exact args and prompt stdin", async () => {
