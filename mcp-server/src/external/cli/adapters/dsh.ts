@@ -6,6 +6,7 @@ import { TeamError } from "../../../types.js";
 import type { ReasoningEffort } from "../../config.js";
 import { isLoopbackHost } from "../../configured-json.js";
 import { ConfiguredJsonError } from "../../provider-diagnostic.js";
+import { conservativeRedact, redactCredentialShapes, REDACTED } from "../../redaction-shapes.js";
 import { nonNegativeFiniteNumber } from "../../runtime-usage.js";
 import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
 import { CliTurnSession, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
@@ -22,7 +23,8 @@ export const dshDisplayName = CLI_DISPLAY_NAMES[PROTOCOL];
 export const dshDefaultBaseUrl = CLI_DEFAULT_BASE_URLS[PROTOCOL];
 const INSTALL_HINT = "dsh headless CLI could not start. Install DeepSeek Harness or set AGENT_TEAM_DSH_BIN to its executable.";
 const BINARY_ENV_VARS = ["AGENT_TEAM_DSH_BIN"] as const;
-const EXTRA_CHILD_ENV = ["DSH_HOME", ...BINARY_ENV_VARS] as const;
+const SENSITIVE_CHILD_ENV = ["DEEPSEEK_API_KEY"] as const;
+const EXTRA_CHILD_ENV = [...SENSITIVE_CHILD_ENV, "DEEPSEEK_BASE_URL", "DSH_HOME", ...BINARY_ENV_VARS] as const;
 const binarySpec = {
   binaryEnvVars: BINARY_ENV_VARS,
   strictBinaryEnvVars: BINARY_ENV_VARS,
@@ -220,21 +222,26 @@ function createDshNormalizer(readOnly: boolean, redact: CliTurnSession["redact"]
 export function createDshCliStreamFn(model: Model<Api>, member: CliMember): StreamFn {
   return (_model, context, options) => {
     const signal = options?.signal;
-    const turn = new CliTurnSession(model, { ...member, onSessionId(id) {
-      member.sessionId = id;
-      member.onSessionId?.(id);
-    } }, { name: CLI_NAME, generatedIdPrefix: "dsh-", sessionIdLabel: "session" });
+    const env = buildDshChildEnv(member.env);
+    const secret = readEnvValue(env, SENSITIVE_CHILD_ENV[0]);
+    const turn = new CliTurnSession(model, { ...member,
+      redact(text) {
+        const clean = secret ? text.replaceAll(secret, REDACTED) : text;
+        return conservativeRedact(redactCredentialShapes(member.redact?.(clean) ?? clean));
+      },
+      onSessionId(id) { member.sessionId = id; member.onSessionId?.(id); },
+    }, { name: CLI_NAME, generatedIdPrefix: "dsh-", sessionIdLabel: "session" });
     async function run(): Promise<void> {
       signal?.throwIfAborted();
       assertDshModelId(model.id);
       const args = buildDshCliArgs({ sessionId: member.sessionId, readOnly: turn.readOnly });
       assertCliArguments(args, argumentPolicy);
-      const prompt = buildCliPrompt({ ...member, readOnly: turn.readOnly }, context, CLI_NAME);
+      const prompt = buildCliPrompt({ ...member, readOnly: turn.readOnly, redact: turn.redact }, context, CLI_NAME);
       const file = resolveDshBinary(member.env);
       if (!file) throw new Error(INSTALL_HINT);
       const normalize = createDshNormalizer(turn.readOnly, turn.redact);
       const result = await runCliProcess({
-        file, cwd: member.cwd, env: buildDshChildEnv(member.env), args, argumentPolicy, signal, prompt,
+        file, cwd: member.cwd, env, args, argumentPolicy, signal, prompt,
         onLine(line) {
           let parsed = false;
           turn.consumeLine(line, event => {
@@ -263,6 +270,7 @@ export const dshAdapter = {
   binaryEnvVars: BINARY_ENV_VARS,
   defaultBinNames: binarySpec.defaultBinNames,
   extraChildEnvKeys: EXTRA_CHILD_ENV,
+  sensitiveChildEnvKeys: SENSITIVE_CHILD_ENV,
   credentialMode: "loopback_no_key",
   supportsEffort: false,
   supportsModelOverride: false,

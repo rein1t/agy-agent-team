@@ -24,8 +24,11 @@ const INSTALL_HINT = "Claude Code CLI could not start. Install it or set AGENT_T
 const BINARY_ENV_VARS = ["AGENT_TEAM_CLAUDE_BIN"] as const;
 const SENSITIVE_CHILD_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
 const EXTRA_CHILD_ENV = [...SENSITIVE_CHILD_ENV, "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", ...BINARY_ENV_VARS] as const;
-const DISALLOWED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch";
-const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS"]);
+const READ_TOOL_NAMES = ["Read", "Glob", "Grep", "LS"];
+const READ_ONLY_TOOLS = READ_TOOL_NAMES.join(",");
+const READ_TOOLS = new Set(READ_TOOL_NAMES);
+// Retain a denylist for older CLI builds as defense in depth.
+const DISALLOWED_TOOLS = "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash,PowerShell,MultiEdit,Agent,ExitPlanMode";
 const FILE_WRITE_TOOLS = new Set(["Edit", "Write", "NotebookEdit", "MultiEdit"]);
 const binarySpec = {
   binaryEnvVars: BINARY_ENV_VARS, strictBinaryEnvVars: BINARY_ENV_VARS, defaultBinNames: ["claude"],
@@ -59,7 +62,8 @@ const argumentPolicy: CliArgumentPolicy = {
     if (previous === "--resume" && !/^[a-z0-9][a-z0-9_.:-]{0,255}$/iu.test(arg)) throw new Error("Invalid Claude Code CLI session ID.");
     if (previous === "--effort" && !/^(?:low|medium|high|xhigh|max)$/u.test(arg)) throw new Error("Invalid Claude Code CLI effort.");
   },
-  allowsSafeArg: (arg, previous) => previous === "--disallowedTools" && arg === DISALLOWED_TOOLS,
+  allowsSafeArg: (arg, previous) => (previous === "--tools" && arg === READ_ONLY_TOOLS)
+    || (previous === "--disallowedTools" && arg === DISALLOWED_TOOLS),
 };
 
 export function buildClaudeCliArgs({ modelId, reasoningEffort, readOnly, sessionId }: {
@@ -70,7 +74,7 @@ export function buildClaudeCliArgs({ modelId, reasoningEffort, readOnly, session
   if (reasoningEffort && reasoningEffort !== "off") args.push("--effort", reasoningEffort === "minimal" ? "low" : reasoningEffort);
   if (sessionId) args.push("--resume", sessionId);
   args.push("--permission-mode", readOnly ? "plan" : "acceptEdits", "--permission-prompts", "none");
-  if (readOnly) args.push("--strict-mcp-config", "--disable-slash-commands", "--disallowedTools", DISALLOWED_TOOLS);
+  if (readOnly) args.push("--strict-mcp-config", "--disable-slash-commands", "--tools", READ_ONLY_TOOLS, "--disallowedTools", DISALLOWED_TOOLS);
   return args;
 }
 

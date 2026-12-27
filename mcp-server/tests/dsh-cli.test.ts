@@ -23,6 +23,8 @@ const args = (mode: string) => ["--profile", "headless", "--json", "--permission
 const session = { type: "session", sessionId: "dsh-1" };
 const text = { type: "text", text: "answer" };
 const final = { type: "final" };
+const opaqueCredential = "fixture-opaque-credential";
+const baseUrl = "https://relay.example.test";
 const suffix = ["deepseek HARNESS", "resources", "runtime", "cli", "bin"];
 let root: string;
 
@@ -46,7 +48,8 @@ function fixture({ events = [session, text, final], version = 'console.log("0.4.
   `);
   return {
     file,
-    env: { AGENT_TEAM_DSH_BIN: file, DSH_HOME: join(root, "local state"), DSH_UNKNOWN_SECRET: "not for child", DEEPSEEK_API_KEY: "not for child" },
+    env: { AGENT_TEAM_DSH_BIN: file, DSH_HOME: join(root, "local state"), DSH_UNKNOWN_SECRET: "not for child",
+      DEEPSEEK_API_KEY: opaqueCredential, DEEPSEEK_BASE_URL: baseUrl },
     invocation: () => JSON.parse(readFileSync(join(dir, "invocation.json"), "utf8")) as {
       args: string[]; stdin: string; env: NodeJS.ProcessEnv; pid: number;
     },
@@ -61,7 +64,7 @@ describe("dsh headless CLI configuration", () => {
   it("advertises an inherited local default and no model or effort override", () => {
     expect(dshAdapter).toMatchObject({ protocol: "dsh-cli", displayName: "DeepSeek Harness Headless (本地)",
       credentialMode: "loopback_no_key", supportsEffort: false, supportsModelOverride: false, supportsDynamicDiscovery: false,
-      requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled" });
+      requiresRunCommandForWrite: true, readOnlyPolicy: "unless_shell_enabled", sensitiveChildEnvKeys: ["DEEPSEEK_API_KEY"] });
     expect(dshAdapter.fallbackModels()).toEqual([{ id: "default", label: "Inherit DSH_HOME config", contextWindow: 128_000, maxTokens: 32_768 }]);
   });
 
@@ -106,9 +109,13 @@ describe("dsh headless CLI configuration", () => {
     expect(buildDshCliArgs({ sessionId: "dsh-1", reasoningEffort: "off" })).toEqual([...args("workspace-write"), "--session-id", "dsh-1", "-"]);
   });
 
-  it("limits child env to system keys and explicit DSH keys", () => {
-    expect(buildDshChildEnv({ DSH_HOME: root, AGENT_TEAM_DSH_BIN: "fixture", DSH_UNKNOWN_SECRET: "not for child", NODE_OPTIONS: "not for child" }))
-      .toEqual({ ...buildDshChildEnv({}), DSH_HOME: root, AGENT_TEAM_DSH_BIN: "fixture" });
+  it.each([
+    ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"],
+    ["DeepSeek_Api_Key", "deepseek_base_url"],
+  ])("passes %s and %s through while stripping unknown secrets and NODE_OPTIONS", (keyName, urlName) => {
+    const allowed = { DSH_HOME: root, AGENT_TEAM_DSH_BIN: "fixture", [keyName]: opaqueCredential, [urlName]: baseUrl };
+    expect(buildDshChildEnv({ ...allowed, DSH_UNKNOWN_SECRET: "not for child", NODE_OPTIONS: "not for child" }))
+      .toEqual({ ...buildDshChildEnv({}), ...allowed });
   });
 
   it("probes 0.4.0-alpha.2 via --version and empty stdin", async () => {
@@ -158,9 +165,9 @@ describe("dsh headless CLI stream", () => {
     expect(onTranscriptMessage).toHaveBeenCalledWith(expect.objectContaining({ content: [{ type: "thinking", thinking: "working" }] }), false);
     expect(onTranscriptMessage).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "call-1", content: [{ type: "text", text: "file contents" }] }));
     expect(invocation()).toMatchObject({ args: [...args("read-only"), "-"], stdin: prompt });
-    expect(invocation().env).toMatchObject({ DSH_HOME: env.DSH_HOME, AGENT_TEAM_DSH_BIN: env.AGENT_TEAM_DSH_BIN });
+    expect(invocation().env).toMatchObject({ DSH_HOME: env.DSH_HOME, AGENT_TEAM_DSH_BIN: env.AGENT_TEAM_DSH_BIN,
+      DEEPSEEK_API_KEY: opaqueCredential, DEEPSEEK_BASE_URL: baseUrl });
     expect(invocation().env).not.toHaveProperty("DSH_UNKNOWN_SECRET");
-    expect(invocation().env).not.toHaveProperty("DEEPSEEK_API_KEY");
 
     expect(await run(member)).toMatchObject({ stopReason: "stop" });
     expect(invocation()).toMatchObject({ args: [...args("read-only"), "--session-id", "dsh-1", "-"], stdin: prompt });
@@ -232,13 +239,28 @@ describe("dsh headless CLI stream", () => {
     expect(onSessionId).not.toHaveBeenCalled();
   });
 
+  it("redacts the opaque child credential from replies without hiding the relay URL", async () => {
+    const { env } = fixture({ events: [session], body: `
+      console.log(JSON.stringify({ type: "final", text: "reply marker " + process.env.DEEPSEEK_API_KEY + " " + process.env.DEEPSEEK_BASE_URL }));
+    ` });
+    expect(await run({ cwd: root, env, name: "agent" })).toMatchObject({
+      stopReason: "stop", content: [{ type: "text", text: `reply marker [redacted] ${baseUrl}` }],
+    });
+  });
+
   it.each([{ type: "final", status: "failed" }, { type: "error" }])("redacts failed %s output and stderr", async event => {
     const stdoutMarker = "stdout-token-private";
     const stderrMarker = "stderr-token-private";
-    const { env } = fixture({ events: [session, text, { ...event, error: { message: "Authorization: Bearer " + stdoutMarker } }],
-      stderr: "Authorization: Bearer " + stderrMarker });
+    const { env } = fixture({ events: [session, text, { ...event,
+      error: { message: `stdout marker ${opaqueCredential} ${baseUrl} Authorization: Bearer ${stdoutMarker}` } }],
+      body: `console.error("stderr marker", process.env.DEEPSEEK_API_KEY, process.env.DEEPSEEK_BASE_URL, "Authorization: Bearer ${stderrMarker}");
+        process.exitCode = 1;`,
+    });
     const result = await run({ cwd: root, env, name: "agent", readOnly: true });
-    expect(result).toMatchObject({ stopReason: "error", content: [], errorMessage: /Bearer.*redacted/isu });
+    expect(result).toMatchObject({ stopReason: "error", content: [] });
+    expect(result.errorMessage).toContain(`stdout marker [redacted] ${baseUrl} Authorization: Bearer [redacted]`);
+    expect(result.errorMessage).toContain(`stderr marker [redacted] ${baseUrl} Authorization: Bearer [redacted]`);
+    expect(result.errorMessage).not.toContain(opaqueCredential);
     expect(result.errorMessage).not.toContain(stdoutMarker);
     expect(result.errorMessage).not.toContain(stderrMarker);
   });
