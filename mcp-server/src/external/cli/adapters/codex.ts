@@ -24,10 +24,15 @@ const READ_ONLY_VIOLATIONS = new Set(["file_change", "patch", "apply_patch", "mc
 const BINARY_ENV_VARS = ["AGENT_TEAM_CODEX_BIN", "COMMANDCODEX_CODEX_BIN"] as const;
 const EXTRA_CHILD_ENV = ["CODEX_HOME", ...BINARY_ENV_VARS] as const;
 
+function allowsCodexGlobalMcp(env: NodeJS.ProcessEnv): boolean {
+  return readEnvValue(env, "AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP")?.trim() === "1";
+}
+
 const binarySpec = {
   binaryEnvVars: BINARY_ENV_VARS,
   defaultBinNames: ["codex"],
   strictBinaryEnvVars: [BINARY_ENV_VARS[0]],
+  preferPathBeforePlatformCandidates: true,
   pathExtensions: process.platform === "win32" ? [".exe", ".cmd", "", ".bat"] : ["", ".exe", ".cmd"],
   platformCandidates(env, platform) {
     if (platform !== "win32") return [];
@@ -94,10 +99,11 @@ interface CodexArgs {
   modelId?: string;
   reasoningEffort?: ReasoningEffort | undefined;
   readOnly?: boolean;
+  allowGlobalMcp?: boolean;
   capabilities?: CodexCapabilities;
 }
 
-export function buildCodexCliArgs({ cwd, threadId, modelId, reasoningEffort, readOnly, capabilities }: CodexArgs,
+export function buildCodexCliArgs({ cwd, threadId, modelId, reasoningEffort, readOnly, allowGlobalMcp, capabilities }: CodexArgs,
   detected = capabilities): string[] {
   const modern = detected?.modernFlags === true;
   const args = threadId ? ["exec", "resume", "--json"] : ["exec", "--json"];
@@ -112,7 +118,8 @@ export function buildCodexCliArgs({ cwd, threadId, modelId, reasoningEffort, rea
   if (modern && !threadId) args.push("--sandbox", sandbox);
   else args.push("-c", `sandbox_mode="${sandbox}"`);
   args.push("-c", 'approval_policy="never"');
-  if (readOnly) args.push("-c", "mcp_servers={}", ...(modern ? ["--web-search", "disabled"] : ["-c", 'web_search="disabled"']));
+  if (readOnly || allowGlobalMcp !== true) args.push("-c", "mcp_servers={}");
+  if (readOnly) args.push(...(modern ? ["--web-search", "disabled"] : ["-c", 'web_search="disabled"']));
   let dir = path.resolve(cwd);
   while (!existsSync(path.join(dir, ".git"))) {
     const parent = path.dirname(dir);
@@ -325,7 +332,7 @@ function normalizeCodexEvent(event: JsonObject, cwd: string, readOnly: boolean):
   }
 }
 
-interface CodexMember extends Omit<CliMember, "sessionId" | "onSessionId">, CodexArgs {
+interface CodexMember extends Omit<CliMember, "sessionId" | "onSessionId">, Omit<CodexArgs, "allowGlobalMcp"> {
   onThreadId?: (id: string) => void;
 }
 
@@ -340,6 +347,7 @@ function createCodexCliStreamFn(model: Model<Api>, member: CliMember & { capabil
       signal?.throwIfAborted();
       const argsSpec = {
         cwd: member.cwd, readOnly: turn.readOnly, threadId: member.sessionId, modelId: model.id,
+        allowGlobalMcp: !turn.readOnly && allowsCodexGlobalMcp(member.env),
         reasoningEffort: options && Object.hasOwn(options, "reasoning") ? options.reasoning : member.reasoningEffort,
       };
       const prompt = buildCliPrompt({ ...member, readOnly: turn.readOnly }, context, CLI_NAME);

@@ -25,11 +25,11 @@
 import { isUtf8 } from "node:buffer";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as nodeFs from "node:fs";
-import * as nodeOs from "node:os";
 import * as path from "node:path";
 
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 
+import { resolveManagedWorktreeLocation } from "../ui/active-workspace.js";
 import { registerMemberWorktree } from "../worktree-merge.js";
 import { normalizeBoardId, TeamError, type TeamErrorCode } from "../types.js";
 import { redactValue, WORKSPACE_TOOL_NAMES, type Redactor, type WorkspaceToolName } from "./config.js";
@@ -1952,7 +1952,7 @@ export interface PrepareWorkspaceOptions {
   redact: Redactor;
   /** Optional abort signal; an aborted preparation removes what it created. */
   signal?: AbortSignal;
-  /** Environment used to locate git. Defaults to process.env. */
+  /** Environment used to locate git and select the managed worktree root. Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   /** Deadline for each git invocation. Defaults to COMMAND_TIMEOUT_MS. */
   timeoutMs?: number;
@@ -2014,6 +2014,50 @@ async function runGit(
     signal,
     maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
   });
+}
+
+/** Resolves the managed worktree root without creating it. */
+export function resolveManagedWorktreeRoot(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string {
+  return resolveManagedWorktreeLocation(env, platform).root;
+}
+
+function invalidWorktreeRoot(message: string): TeamError {
+  return workspaceError("TEAM_INVALID_ARGUMENT", message, { reason: "invalid-worktree-root" });
+}
+
+function ensureManagedWorktreeRoot(rootReal: string, env: NodeJS.ProcessEnv): string {
+  const { root, dedicated } = resolveManagedWorktreeLocation(env);
+  const baseRoot = path.resolve(root);
+  // Native realpaths expand Windows short names; path.relative is case-insensitive on Windows.
+  const workspaceReal = nodeFs.realpathSync.native(rootReal);
+  const assertOutsideWorkspace = (candidate: string): void => {
+    if (isInsideWorkspace(workspaceReal, candidate)) {
+      throw invalidWorktreeRoot("the managed worktree root must not be the workspace or a directory inside it");
+    }
+  };
+  if (dedicated && nodeFs.lstatSync(baseRoot, { throwIfNoEntry: false }) === undefined) {
+    // Check the projected location before mkdir, even through aliased parents, so
+    // rejecting a root inside the repository leaves no directories behind.
+    let ancestor = path.dirname(baseRoot);
+    while (nodeFs.lstatSync(ancestor, { throwIfNoEntry: false }) === undefined) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw invalidWorktreeRoot("the managed worktree root has no existing parent");
+      ancestor = parent;
+    }
+    const projected = path.join(nodeFs.realpathSync.native(ancestor), path.relative(ancestor, baseRoot));
+    assertOutsideWorkspace(projected);
+    nodeFs.mkdirSync(projected, { recursive: true, mode: 0o700 });
+  }
+  const stats = nodeFs.lstatSync(baseRoot);
+  if (!stats.isDirectory() || stats.isSymbolicLink()) {
+    throw invalidWorktreeRoot("the managed worktree root must be a real directory, not a symlink or junction");
+  }
+  const baseRootReal = nodeFs.realpathSync.native(baseRoot);
+  if (dedicated && path.relative(nodeFs.realpathSync.native(path.dirname(baseRoot)), path.dirname(baseRootReal)) !== "") {
+    throw invalidWorktreeRoot("the managed worktree root resolved outside its expected parent");
+  }
+  assertOutsideWorkspace(baseRootReal);
+  return baseRootReal;
 }
 
 /** Removes one of the directories this module created when it is empty. */
@@ -2131,13 +2175,18 @@ export async function prepareWorkspace(options: PrepareWorkspaceOptions): Promis
     };
   }
   assertGitRepository(rootReal);
-  let baseDir: string;
+  let baseReal: string;
   try {
-    baseDir = nodeFs.mkdtempSync(path.join(nodeOs.tmpdir(), "agent-team-" + memberSlug + "-"));
+    const baseRootReal = ensureManagedWorktreeRoot(rootReal, baseEnv);
+    const baseDir = nodeFs.mkdtempSync(path.join(baseRootReal, "agent-team-" + memberSlug + "-"));
+    const stats = nodeFs.lstatSync(baseDir);
+    baseReal = nodeFs.realpathSync.native(baseDir);
+    if (!stats.isDirectory() || stats.isSymbolicLink() || path.relative(baseDir, baseReal) !== "") {
+      throw invalidWorktreeRoot("the new worktree directory resolved to an unexpected location");
+    }
   } catch (error) {
-    throw mapFsError(error, "create a temporary directory for", options.memberId);
+    throw mapFsError(error, "create a managed worktree directory for", options.memberId);
   }
-  const baseReal = nodeFs.realpathSync(baseDir);
   const worktreePath = path.join(baseReal, "worktree");
   const hooksDir = path.join(baseReal, "hooks");
   try {

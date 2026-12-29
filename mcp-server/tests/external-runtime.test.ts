@@ -7,9 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os, { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
 
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import type { AssistantMessage, FetchFunction, JsonObject, TranscriptContext } from '@earendil-works/pi-ai';
@@ -27,7 +27,9 @@ import {
 import type { ExternalModelConfig, WorkspaceToolName } from '../src/external/config.js';
 import { EXTERNAL_MODEL_PROVIDER_ID, createExternalModel } from '../src/external/model-factory.js';
 import { EXTERNAL_TEAM_TOOL_NAMES, createTeamTools } from '../src/external/team-tools-bridge.js';
-import { createWorkspaceTools, prepareWorkspace } from '../src/external/workspace-tools.js';
+import { createWorkspaceTools, prepareWorkspace, resolveManagedWorktreeRoot } from '../src/external/workspace-tools.js';
+import { isTempWorkspacePath, readActiveWorkspace, rememberActiveWorkspace } from '../src/ui/active-workspace.js';
+import { gcStaleWorktrees } from '../src/worktree-merge.js';
 import { ExternalRuntime } from '../src/external/runtime.js';
 import type { MemberSnapshot, SpawnMemberArgs } from '../src/external/runtime.js';
 
@@ -827,7 +829,111 @@ describe('createWorkspaceTools', () => {
   });
 });
 
+describe('resolveManagedWorktreeRoot', () => {
+  it('uses LocalAppData or the user profile on Windows and the OS temp directory on POSIX', () => {
+    const local = String.raw`C:\Users\Example\AppData\Local`;
+    const profile = String.raw`C:\Users\Example`;
+    const env = { localappdata: local, userprofile: profile };
+    expect(resolveManagedWorktreeRoot(env, 'win32')).toBe(win32.join(local, 'agent-team-wt'));
+    expect(resolveManagedWorktreeRoot({ userprofile: profile }, 'win32')).toBe(win32.join(local, 'agent-team-wt'));
+    expect(resolveManagedWorktreeRoot(env, 'linux')).toBe(tmpdir());
+    expect(resolveManagedWorktreeRoot(env, 'darwin')).toBe(tmpdir());
+  });
+
+  it('accepts trimmed, absolute overrides and matches variable names case-insensitively only on Windows', () => {
+    const driveRoot = String.raw`D:\managed\checkouts`;
+    const uncRoot = String.raw`\\server\share\checkouts`;
+    expect(resolveManagedWorktreeRoot({ agent_team_worktree_root: ` ${driveRoot} ` }, 'win32')).toBe(driveRoot);
+    expect(resolveManagedWorktreeRoot({ AGENT_TEAM_WORKTREE_ROOT: uncRoot }, 'win32')).toBe(uncRoot);
+    expect(resolveManagedWorktreeRoot({ AGENT_TEAM_WORKTREE_ROOT: ' /managed/checkouts ' }, 'linux')).toBe('/managed/checkouts');
+    expect(resolveManagedWorktreeRoot({ agent_team_worktree_root: '/managed/checkouts' }, 'linux')).toBe(tmpdir());
+    expect(resolveManagedWorktreeRoot({ AGENT_TEAM_WORKTREE_ROOT: '   ' }, 'linux')).toBe(tmpdir());
+  });
+
+  it.each(['relative', String.raw`D:relative`, String.raw`\current-drive`, String.raw`\\server`,
+    String.raw`\\?\C:\absolute`, String.raw`\\.\C:\absolute`, 'D:/a\0b'])('rejects an invalid Windows override %j', (value) => {
+    expect(() => resolveManagedWorktreeRoot({ AGENT_TEAM_WORKTREE_ROOT: value }, 'win32')).toThrow(
+      expect.objectContaining({ code: 'TEAM_INVALID_ARGUMENT', details: { reason: 'invalid-worktree-root' } }),
+    );
+  });
+
+  it.skipIf(process.platform !== 'win32')('uses the home fallback and only falls back to temp if home is unavailable', () => {
+    const home = tempRoot();
+    const lookup = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    try {
+      expect(resolveManagedWorktreeRoot({}, 'win32')).toBe(join(home, '.agent-team-wt'));
+      const local = join(home, 'AppData', 'Local');
+      mkdirSync(local, { recursive: true });
+      expect(resolveManagedWorktreeRoot({}, 'win32')).toBe(join(local, 'agent-team-wt'));
+      lookup.mockImplementation(() => { throw new Error('home unavailable'); });
+      expect(resolveManagedWorktreeRoot({}, 'win32')).toBe(tmpdir());
+      vi.stubEnv('LOCALAPPDATA', undefined);
+      vi.stubEnv('USERPROFILE', undefined);
+      expect(isTempWorkspacePath(join(tmpdir(), 'ephemeral'))).toBe(true);
+    } finally {
+      lookup.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('managed worktree workspace preferences', () => {
+  it('recognizes managed roots as ephemeral without replacing a remembered main workspace', async () => {
+    const fixture = realpathSync.native(tempRoot());
+    const temporary = join(fixture, 'simulated-temp');
+    const override = join(fixture, 'custom-root');
+    const local = join(fixture, 'local-app-data');
+    const main = join(fixture, 'main');
+    const home = join(fixture, 'prefs');
+    for (const directory of [temporary, override, local, main, home]) mkdirSync(directory);
+    for (const key of ['TEMP', 'TMP', 'TMPDIR']) vi.stubEnv(key, temporary);
+    vi.stubEnv('LOCALAPPDATA', local);
+    vi.stubEnv('AGENT_TEAM_WORKTREE_ROOT', override);
+    try {
+      const managed = join(override, 'agent-team-member-1-abcdef', 'worktree');
+      expect(isTempWorkspacePath(managed)).toBe(true);
+      expect(isTempWorkspacePath(override + '-sibling')).toBe(false);
+      await rememberActiveWorkspace(main, { home, conversationId: 'main' });
+      const remembered = readActiveWorkspace(home);
+      expect(remembered).toMatchObject({ workspace_root: main, conversation_id: 'main' });
+      await rememberActiveWorkspace(managed, { home });
+      expect(readActiveWorkspace(home)).toEqual(remembered);
+
+      // A user may point the override at an ancestor of their main workspace.
+      vi.stubEnv('AGENT_TEAM_WORKTREE_ROOT', fixture);
+      expect(isTempWorkspacePath(main)).toBe(true);
+      await rememberActiveWorkspace(managed, { home });
+      expect(readActiveWorkspace(home)).toEqual(remembered);
+
+      vi.stubEnv('AGENT_TEAM_WORKTREE_ROOT', 'relative-root');
+      expect(isTempWorkspacePath(managed)).toBe(false);
+      expect(isTempWorkspacePath(temporary)).toBe(true);
+      if (process.platform === 'win32') {
+        expect(isTempWorkspacePath(join(local, 'agent-team-wt', 'agent-team-member-1-abcdef', 'worktree'))).toBe(true);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('prepareWorkspace', () => {
+  function repository(): string {
+    const root = realpathSync.native(tempRoot());
+    runGit(root, 'init');
+    writeFileSync(join(root, 'file.txt'), 'committed');
+    runGit(root, 'add', 'file.txt');
+    runGit(root, '-c', 'user.name=Team', '-c', 'user.email=team@example.invalid', '-c', 'commit.gpgSign=false',
+      '-c', 'core.hooksPath=', 'commit', '-m', 'initial');
+    return root;
+  }
+
+  function worktree(workspaceRoot: string, override = '') {
+    return prepareWorkspace({
+      workspaceRoot, mode: 'worktree', memberId: 'member-1', redact: (text) => text,
+      env: { ...process.env, AGENT_TEAM_WORKTREE_ROOT: override },
+    });
+  }
   it('returns the canonical workspace root in inherit mode', async () => {
     const root = tempRoot();
     const prepared = await prepareWorkspace({ workspaceRoot: root, mode: 'inherit', memberId: 'member-1', redact: (text) => text });
@@ -836,18 +942,76 @@ describe('prepareWorkspace', () => {
     expect(await prepared.cleanup()).toEqual({ removed: false });
   });
 
-  it.skipIf(!gitAvailable())('creates and removes a worktree for a real git repository', async () => {
-    const root = tempRoot();
-    runGit(root, 'init');
-    writeFileSync(join(root, 'file.txt'), 'committed');
-    runGit(root, 'add', 'file.txt');
-    runGit(root, '-c', 'user.name=Team', '-c', 'user.email=team@example.invalid', 'commit', '-m', 'initial');
+  it.skipIf(!gitAvailable())('creates and removes a real worktree in the platform default root', async () => {
+    const root = repository();
+    const prepared = await worktree(root);
+    const wrapper = dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(root);
+      expect(existsSync(join(prepared.path, 'file.txt'))).toBe(true);
+      expect(dirname(wrapper)).toBe(realpathSync.native(resolveManagedWorktreeRoot({ ...process.env, AGENT_TEAM_WORKTREE_ROOT: '' })));
+      expect(basename(wrapper)).toMatch(/^agent-team-member-1-[a-zA-Z0-9]+$/u);
+      expect(readdirSync(join(wrapper, 'hooks'))).toEqual([]);
+      if (process.platform === 'win32') {
+        const fromTemp = relative(realpathSync.native(tmpdir()), prepared.path);
+        expect(isAbsolute(fromTemp) || fromTemp.startsWith(`..${sep}`)).toBe(true);
+      }
+    } finally {
+      expect(await prepared.cleanup()).toEqual({ removed: true });
+    }
+    expect(existsSync(wrapper)).toBe(false);
+  }, 30_000);
 
-    const prepared = await prepareWorkspace({ workspaceRoot: root, mode: 'worktree', memberId: 'member-1', redact: (text) => text });
-    expect(prepared.path).not.toBe(root);
-    expect(existsSync(join(prepared.path, 'file.txt'))).toBe(true);
-    expect(await prepared.cleanup()).toEqual({ removed: true });
-    expect(existsSync(prepared.path)).toBe(false);
+  it.skipIf(!gitAvailable())('creates an override root through an aliased parent and removes the checkout', async () => {
+    const parent = tempRoot();
+    const alias = join(tempRoot(), 'alias');
+    symlinkSync(parent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const prepared = await worktree(repository(), join(alias, 'new', 'managed'));
+    const wrapper = dirname(prepared.path);
+    try {
+      expect(dirname(wrapper)).toBe(realpathSync.native(join(parent, 'new', 'managed')));
+      expect(basename(prepared.path)).toBe('worktree');
+    } finally {
+      expect(await prepared.cleanup()).toEqual({ removed: true });
+    }
+    expect(existsSync(wrapper)).toBe(false);
+  }, 30_000);
+
+  it.skipIf(!gitAvailable())('GC removes a released checkout and its wrapper from the platform default root', async () => {
+    const workspaceRoot = repository();
+    const prepared = await worktree(workspaceRoot);
+    runGit(workspaceRoot, 'worktree', 'lock', prepared.path);
+    try {
+      expect(await prepared.cleanup()).toMatchObject({ removed: false });
+      expect((await gcStaleWorktrees({ workspaceRoot })).skipped_paths).toContain(prepared.path);
+    } finally {
+      runGit(workspaceRoot, 'worktree', 'unlock', prepared.path);
+      expect(await gcStaleWorktrees({ workspaceRoot })).toMatchObject({ removed_paths: [prepared.path] });
+    }
+    expect(existsSync(dirname(prepared.path))).toBe(false);
+  }, 30_000);
+
+  it.skipIf(!gitAvailable())('rejects invalid and linked roots, and never creates an override inside the workspace', async () => {
+    const root = repository();
+    const outside = tempRoot();
+    const alias = join(outside, 'project-link');
+    const link = join(outside, 'override-link');
+    const empty = join(outside, 'empty');
+    mkdirSync(empty);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(root, alias, linkType);
+    symlinkSync(empty, link, linkType);
+    const nested = join(root, 'would-pollute', 'managed');
+
+    for (const invalid of ['not-absolute', join(outside, 'nul\0byte'), link + sep,
+      process.platform === 'win32' ? root.toUpperCase() : root, nested, join(alias, 'would-pollute', 'managed')]) {
+      await expect(worktree(root, invalid)).rejects.toMatchObject({
+        code: 'TEAM_INVALID_ARGUMENT', details: { reason: 'invalid-worktree-root' },
+      });
+    }
+    expect(readdirSync(empty)).toEqual([]);
+    expect(existsSync(dirname(nested))).toBe(false);
+    expect(existsSync(join(root, '.git', 'worktrees'))).toBe(false);
   }, 30_000);
 
   it('rejects worktree mode without a git repository', async () => {

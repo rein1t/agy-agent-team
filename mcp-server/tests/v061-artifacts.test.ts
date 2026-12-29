@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { prepareWorkspace } from '../src/external/workspace-tools.js';
+import { prepareWorkspace, resolveManagedWorktreeRoot } from '../src/external/workspace-tools.js';
 import { createTeamTools } from '../src/external/team-tools-bridge.js';
 import { TaskBoard } from '../src/task-board.js';
 import { toModelTaskListPage } from '../src/task-view.js';
@@ -25,8 +25,9 @@ function fixture(): string {
 
 afterEach(() => {
   for (const dir of fixtures.splice(0).reverse()) {
-    expect(dirname(dir)).toBe(temp);
-    expect(basename(dir)).toMatch(/^(?:agent-team-)?v061-fixture-[a-zA-Z0-9]+$/u);
+    const name = basename(dir);
+    expect(name).toMatch(/^(?:agent-team-)?v061-fixture-[a-zA-Z0-9]+$/u);
+    expect(dirname(dir)).toBe(name.startsWith('agent-team-') ? realpathSync.native(resolveManagedWorktreeRoot()) : temp);
     rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });

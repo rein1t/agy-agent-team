@@ -154,7 +154,7 @@ const draft: ProviderDraft = {
     { id: "gpt-5.3-codex", alias: "high", reasoningEffort: "high" }],
 };
 const worker = { name: "worker", modelAlias: "local", rolePrompt: "Implement carefully", initialMessage: "first task", allowedTools };
-const writableArgs = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'];
+const writableArgs = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"', "-c", "mcp_servers={}"];
 const readOnlyArgs = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "mcp_servers={}", "-c", 'web_search="disabled"'];
 let root: string;
 let env: NodeJS.ProcessEnv;
@@ -587,11 +587,34 @@ describe("codex-cli", () => {
     expect(result.errorMessage?.split("\n").slice(1)).toEqual(["a".repeat(2047), "b".repeat(4095)]);
   });
 
-  it("pins sandbox, approval and isolation overrides for both execution modes", () => {
+  it.each([false, true])("isolates global MCP by default for fresh and resumed turns (modern flags: %s)", modernFlags => {
     mkdirSync(join(root, ".git"));
-    expect(buildCodexCliArgs({ cwd: root })).toEqual(["exec", "--json", ...writableArgs, "-"]);
-    expect(buildCodexCliArgs({ cwd: root, readOnly: true })).toEqual(["exec", "--json", ...readOnlyArgs, "-"]);
+    for (const threadId of [undefined, "thread-42"]) {
+      const options = { cwd: root, threadId, capabilities: { modernFlags } };
+      const prefix = threadId ? ["exec", "resume", "--json"] : ["exec", "--json"];
+      const suffix = threadId ? [threadId, "-"] : ["-"];
+      const sandboxArgs = (mode: string) => modernFlags && !threadId ? ["--sandbox", mode] : ["-c", `sandbox_mode="${mode}"`];
+      const approvalArgs = ["-c", 'approval_policy="never"'];
+      const writable = [...prefix, ...sandboxArgs("workspace-write"), ...approvalArgs];
+      expect(buildCodexCliArgs(options)).toEqual([...writable, "-c", "mcp_servers={}", ...suffix]);
+      expect(buildCodexCliArgs({ ...options, allowGlobalMcp: true })).toEqual([...writable, ...suffix]);
+      expect(buildCodexCliArgs({ ...options, readOnly: true, allowGlobalMcp: true })).toEqual([
+        ...prefix, ...sandboxArgs("read-only"), ...approvalArgs, "-c", "mcp_servers={}",
+        ...(modernFlags ? ["--web-search", "disabled"] : ["-c", 'web_search="disabled"']), ...suffix,
+      ]);
+    }
   });
+
+  it.each([["1", true], [" 1 ", true], ["true", false]] as const)(
+    "only enables writable global MCP for the value 1 (received %j)", async (setting, allowGlobalMcp) => {
+      env.AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP = setting;
+      expect((await (await testStream()("hello")).result()).stopReason).toBe("stop");
+      expect(calls()[0]!.args).toEqual([
+        "exec", "--json", ...(allowGlobalMcp ? writableArgs.slice(0, -2) : writableArgs), "--skip-git-repo-check", "-",
+      ]);
+      for (const call of calls(true)) expect(call.env).not.toHaveProperty("AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP");
+    },
+  );
 
   it.each([
     ["off", undefined], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "xhigh"],
@@ -633,10 +656,12 @@ describe("codex-cli", () => {
     },
   );
 
-  it("allows reasoning and command events in the read-only sandbox", async () => {
+  it("allows reasoning and command events but ignores the global MCP opt-in in the read-only sandbox", async () => {
+    env.AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP = "1";
     const onTranscriptMessage = vi.fn();
     const result = await (await testStream({ readOnly: true, onTranscriptMessage })("inspect only")).result();
     expect(result.stopReason).toBe("stop");
+    expect(calls()[0]!.args).toEqual(["exec", "--json", ...readOnlyArgs, "--skip-git-repo-check", "-"]);
     expect(onTranscriptMessage.mock.calls.map(([message]) => message.content[0])).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "thinking", thinking: "checked" }),
       expect.objectContaining({ type: "toolCall", name: "run_command" }),
@@ -757,6 +782,7 @@ describe("codex-cli", () => {
   );
 
   it("passes the original independent review prompt to a read-only reviewer and records its verdict", async () => {
+    env.AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP = "1";
     const task = await board.createTask({ subject: "Inspect", description: "Inspect the patch.", caller: "lead",
       reviewModel: "local", maxReviewRounds: 1 });
     const author = { taskId: task.id, caller: "ext:worker", callerRole: "member" } as const;
@@ -868,6 +894,27 @@ describe("codex-cli", () => {
     symlinkSync(targetDir, join(regularHome, "models_cache.json"), "junction");
     const rejected = await discoverCodexModels({ ...env, CODEX_HOME: regularHome });
     expect(rejected.map(({ id }) => id)).toEqual(["default"]);
+  });
+
+  it.runIf(process.platform === "win32")("resolves Windows overrides before PATH, then falls back to the Codex Desktop cache", () => {
+    const pathDir = join(root, "path-bin");
+    const pathExe = join(pathDir, "codex.exe");
+    const cacheExe = join(root, "OpenAI", "Codex", "bin", "cached-version", "codex.exe");
+    const explicitExe = join(root, "explicit-codex.exe");
+    const commandCodexExe = join(root, "commandcodex.exe");
+    mkdirSync(pathDir);
+    mkdirSync(dirname(cacheExe), { recursive: true });
+    for (const file of [pathExe, cacheExe, explicitExe, commandCodexExe]) writeFileSync(file, "");
+
+    const lookupEnv = { PATH: pathDir, LOCALAPPDATA: root };
+    const overrides = { ...lookupEnv, COMMANDCODEX_CODEX_BIN: commandCodexExe };
+    const stale = join(root, "stale.exe");
+    expect(resolveCodexBinary({ ...overrides, AGENT_TEAM_CODEX_BIN: explicitExe })).toBe(explicitExe);
+    expect(resolveCodexBinary({ ...overrides, AGENT_TEAM_CODEX_BIN: stale })).toBeUndefined();
+    expect(resolveCodexBinary(overrides)).toBe(commandCodexExe);
+    expect(resolveCodexBinary({ ...lookupEnv, COMMANDCODEX_CODEX_BIN: stale })).toBe(pathExe);
+    expect(resolveCodexBinary(lookupEnv)).toBe(pathExe);
+    expect(resolveCodexBinary({ ...lookupEnv, PATH: root })).toBe(cacheExe);
   });
 
   it("resolves explicit binaries, falls back on stale COMMANDCODEX_CODEX_BIN, and respects an ancestor Git checkout", () => {

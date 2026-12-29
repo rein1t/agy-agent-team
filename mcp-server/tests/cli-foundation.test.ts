@@ -194,7 +194,7 @@ describe("Codex capability detection", () => {
       ...hardening, "--web-search", "disabled", "abc", "-",
     ]);
     expect(buildCodexCliArgs({ cwd: root, reasoningEffort: "minimal" }, modern)).toEqual([
-      "exec", "--json", "--effort", "low", "--sandbox", "workspace-write", "-c", 'approval_policy="never"', "-",
+      "exec", "--json", "--effort", "low", "--sandbox", "workspace-write", ...hardening, "-",
     ]);
     const legacy = ["exec", "--json", "-m", "gpt-5.3-codex", "-c", 'model_reasoning_effort="xhigh"', "-c", 'sandbox_mode="read-only"',
       ...hardening, "-c", 'web_search="disabled"', "-"];
@@ -231,7 +231,7 @@ describe("Codex capability detection", () => {
     const { env, calls } = fixture("unrecognized banner");
     const run = createCodexStreamFn(model, { cwd: root, env, name: "fixture", capabilities: { modernFlags: true } });
     expect((await (await run(model, normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 0 }] }))).result()).stopReason).toBe("stop");
-    expect(calls()).toEqual([["exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"', "-"]]);
+    expect(calls()).toEqual([["exec", "--json", "--sandbox", "workspace-write", "-c", 'approval_policy="never"', "-c", "mcp_servers={}", "-"]]);
   });
 });
 

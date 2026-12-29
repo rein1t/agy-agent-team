@@ -430,11 +430,17 @@ describe("sidecarEnabled", () => {
     await writeFile(path.join(home, ".gemini", "config", "config.json"), JSON.stringify(value), "utf8");
   }
 
-  it("is true only when the team-wake sidecar is explicitly enabled", async () => {
-    const home = await makeHome("enabled");
+  it.each([
+    ["explicit", { enabled: true }],
+    ["host-metadata", { projectId: "team-project", schemaVersion: 1 }],
+    ["project-only", { projectId: "team-project" }],
+    ["schema-only", { schemaVersion: 1 }],
+  ])("recognizes enabled team-wake metadata (%s)", async (label, entry) => {
+    const home = await makeHome(`enabled-${label}`);
     expect(TEAM_WAKE_SIDECAR_ID).toBe(SHORT_SIDECAR_ID);
-    await writeConfig(home, { sidecars: { [SHORT_SIDECAR_ID]: { enabled: true } } });
+    await writeConfig(home, { sidecars: { [SHORT_SIDECAR_ID]: entry } });
     expect(sidecarEnabled(home)).toBe(true);
+    expect(await readWakeConsumerHealth({ home })).toMatchObject({ enabled: true, status: "starting" });
   });
 
   it("is false for a disabled, another or a non-boolean sidecar entry", async () => {
@@ -448,7 +454,7 @@ describe("sidecarEnabled", () => {
     await writeConfig(scoped, { sidecars: { "rein1t--agent-team/team-wake": { enabled: true } } });
     expect(sidecarEnabled(scoped)).toBe(false);
     const truthy = await makeHome("truthy");
-    await writeConfig(truthy, { sidecars: { [SHORT_SIDECAR_ID]: { enabled: "yes" } } });
+    await writeConfig(truthy, { sidecars: { [SHORT_SIDECAR_ID]: { enabled: "yes", schemaVersion: 1 } } });
     expect(sidecarEnabled(truthy)).toBe(false);
   });
 
@@ -487,12 +493,16 @@ describe("readWakeConsumerHealth", () => {
     return { now: () => new Date(iso) };
   }
 
-  async function enable(home: string): Promise<void> {
+  async function writeSidecarEntry(home: string, entry: Record<string, unknown>): Promise<void> {
     await writeFile(
       path.join(home, ".gemini", "config", "config.json"),
-      JSON.stringify({ sidecars: { [SHORT_SIDECAR_ID]: { enabled: true } } }),
+      JSON.stringify({ sidecars: { [SHORT_SIDECAR_ID]: entry } }),
       "utf8",
     );
+  }
+
+  async function enable(home: string): Promise<void> {
+    await writeSidecarEntry(home, { enabled: true });
   }
 
   async function writeState(home: string, value: unknown): Promise<void> {
@@ -510,10 +520,12 @@ describe("readWakeConsumerHealth", () => {
     };
   }
 
-  it("is disabled when the Sidecar is not enabled, whatever the state file says", async () => {
+  it("honors an explicit opt-out even with host metadata and a live heartbeat", async () => {
     const home = await makeHome("health-disabled");
+    await writeSidecarEntry(home, { enabled: false, projectId: "team-project", schemaVersion: 1 });
     await writeState(home, state());
-    const health = await readWakeConsumerHealth({ home });
+    expect(sidecarEnabled(home)).toBe(false);
+    const health = await readWakeConsumerHealth({ home, clock: at(HEARTBEAT) });
     expect(health).toMatchObject({
       enabled: false,
       status: "disabled",
@@ -522,6 +534,77 @@ describe("readWakeConsumerHealth", () => {
       pending: 0,
       unconfirmed_total: 0,
     });
+    expect(health.heartbeat_at).toBeUndefined();
+  });
+
+  it("recognizes an unconfigured Sidecar with a live heartbeat", async () => {
+    const home = await makeHome("health-live-unconfigured");
+    await writeState(home, state());
+    expect(sidecarEnabled(home)).toBe(false);
+    expect(await readWakeConsumerHealth({ home, clock: at(HEARTBEAT) })).toMatchObject({
+      enabled: true,
+      status: "ready",
+      ready: true,
+      degraded: false,
+      degraded_reasons: [],
+      heartbeat_at: HEARTBEAT,
+      pid: 4242,
+    });
+  });
+
+  it("reports backlog and delivery failure for a live, unconfigured Sidecar", async () => {
+    const home = await makeHome("health-degraded-unconfigured");
+    const ids = await seedQueue(home, MAX_UNCONFIRMED_WAKES + 1, () => event());
+    await writeState(home, state({ failed: ids.slice(-1) }));
+    const health = await readWakeConsumerHealth({ home, clock: at(HEARTBEAT) });
+    expect(health).toMatchObject({
+      enabled: true,
+      status: "degraded",
+      ready: false,
+      degraded: true,
+      degraded_reasons: ["delivery_failed", "backlog"],
+      heartbeat_at: HEARTBEAT,
+      failed: 1,
+      pending: ids.length,
+      unconfirmed_total: ids.length,
+      cursor: ids.at(-1),
+    });
+    expect(health.unconfirmed.map(item => item.eventId)).toEqual(ids.slice(-MAX_UNCONFIRMED_WAKES));
+  });
+
+  it.each([
+    { label: "missing" },
+    { label: "corrupt", raw: "{ not json" },
+    { label: "invalid", raw: JSON.stringify(state({ heartbeatAt: "not-a-time" })) },
+    { label: "stopped", raw: JSON.stringify(state({ stoppedAt: HEARTBEAT })) },
+    { label: "stale", raw: JSON.stringify(state()), now: "2026-12-01T10:00:06.000Z" },
+    { label: "clock-skewed", raw: JSON.stringify(state()), now: "2026-12-01T09:59:54.000Z" },
+  ])("stays disabled without a live heartbeat when unconfigured ($label)", async ({ label, raw, now }) => {
+    const home = await makeHome(`health-unconfigured-${label}`);
+    if (raw !== undefined) {
+      await writeFile(path.join(teamDirectory(home), WAKE_CONSUMER_STATE_FILE_NAME), raw, "utf8");
+    }
+    expect(await readWakeConsumerHealth({ home, clock: at(now ?? HEARTBEAT) }))
+      .toMatchObject({ enabled: false, status: "disabled", ready: false, pending: 0 });
+  });
+
+  it.each([["config"], [".gemini"], ["home"]])("rejects a heartbeat behind a symlinked %s", async (linked) => {
+    const outside = await makeHome(`health-link-target-${linked}`);
+    await enable(outside);
+    await writeState(outside, state());
+    const home = path.join(root, `health-link-${linked}`);
+    const parts = linked === "config" ? [".gemini", "config"] : linked === ".gemini" ? [".gemini"] : [];
+    const link = path.join(home, ...parts);
+    await mkdir(path.dirname(link), { recursive: true });
+    if (!await linkDirectory(path.join(outside, ...parts), link)) return;
+    expect(sidecarEnabled(home)).toBe(false);
+    expect(await readWakeConsumerHealth({ home, clock: at(HEARTBEAT) }))
+      .toMatchObject({ enabled: false, status: "disabled", ready: false });
+  });
+
+  it("rejects a relative home", async () => {
+    expect(await readWakeConsumerHealth({ home: "relative", clock: at(HEARTBEAT) }))
+      .toMatchObject({ enabled: false, status: "disabled", ready: false });
   });
 
   it("is starting without a state file and corrupt with a malformed one", async () => {

@@ -1,7 +1,59 @@
-import { realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import os from "node:os";
+import { basename, dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { ConfigFiles, isJsonObject } from "../state-files.js";
+import { TeamError } from "../types.js";
+
+const WORKTREE_ROOT_ENV = "AGENT_TEAM_WORKTREE_ROOT";
+
+function readRootEnv(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+  let value = env[name];
+  if (value === undefined && platform === "win32") {
+    const key = Object.keys(env).find((key) => key.toUpperCase() === name && env[key] !== undefined);
+    if (key !== undefined) value = env[key];
+  }
+  return value?.trim() || undefined;
+}
+
+function isFullyQualifiedRoot(root: string, platform: NodeJS.Platform): boolean {
+  return !root.includes("\0") && (platform === "win32"
+    // Reject drive-relative, current-drive-rooted and device namespace paths. UNC needs a share.
+    ? /^(?:[a-z]:[\\/]|[\\/]{2}[^?.\\/][^\\/]*[\\/][^\\/]+(?:[\\/]|$))/iu.test(root)
+    : posix.isAbsolute(root));
+}
+
+function configuredWorktreeRoot(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  const root = readRootEnv(env, WORKTREE_ROOT_ENV, platform);
+  if (root !== undefined && !isFullyQualifiedRoot(root, platform)) {
+    throw new TeamError("TEAM_INVALID_ARGUMENT", `${WORKTREE_ROOT_ENV} must be a fully qualified absolute directory path`, {
+      reason: "invalid-worktree-root",
+    });
+  }
+  return root;
+}
+
+function defaultDedicatedWorktreeRoot(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "win32") return undefined;
+  const local = readRootEnv(env, "LOCALAPPDATA", platform);
+  if (local && isFullyQualifiedRoot(local, platform)) return win32.join(local, "agent-team-wt");
+  const profile = readRootEnv(env, "USERPROFILE", platform);
+  if (profile && isFullyQualifiedRoot(profile, platform)) return win32.join(profile, "AppData", "Local", "agent-team-wt");
+  let home: string;
+  try { home = os.homedir(); } catch { return undefined; }
+  if (!isFullyQualifiedRoot(home, platform)) return undefined;
+  // Outside a standard profile, use the home itself rather than inventing AppData.
+  const inferredLocal = win32.join(home, "AppData", "Local");
+  try {
+    if (statSync(inferredLocal, { throwIfNoEntry: false })?.isDirectory()) return win32.join(inferredLocal, "agent-team-wt");
+  } catch { /* The home directory is still usable. */ }
+  return win32.join(home, ".agent-team-wt");
+}
+
+// Shared here so lightweight hook bundles can classify paths without importing Git/workspace tools.
+export function resolveManagedWorktreeLocation(env = process.env, platform = process.platform): { root: string; dedicated: boolean } {
+  const root = configuredWorktreeRoot(env, platform) ?? defaultDedicatedWorktreeRoot(env, platform);
+  return root === undefined ? { root: os.tmpdir(), dedicated: false } : { root, dedicated: true };
+}
 
 export interface ActiveWorkspace {
   workspace_root: string;
@@ -17,16 +69,19 @@ export function sameWorkspace(left: string, right: string): boolean {
 
 function canonicalDir(target: string): string {
   try {
-    return realpathSync(target);
+    return realpathSync.native(target);
   } catch {
     return resolve(target);
   }
 }
 
-/** True when `candidate` lives inside the OS temporary directory (e.g., throwaway test dirs). */
+/** True for OS temporary paths and paths reserved for managed worktrees. */
 export function isTempWorkspacePath(candidate: string): boolean {
   const roots = new Set<string>();
-  for (const raw of [tmpdir(), process.env.TEMP, process.env.TMP]) {
+  let override: string | undefined;
+  try { override = configuredWorktreeRoot(process.env, process.platform); } catch { /* An invalid override is not a root. */ }
+  for (const raw of [os.tmpdir(), process.env.TEMP, process.env.TMP,
+    defaultDedicatedWorktreeRoot(process.env, process.platform), override]) {
     if (typeof raw === "string" && raw.trim().length > 0) roots.add(canonicalDir(raw));
   }
   const target = canonicalDir(candidate);
@@ -63,6 +118,12 @@ export function readActiveWorkspace(home?: string, onUncertain?: () => void): Ac
   }
 }
 
+// An override may enclose the main workspace as well as managed checkouts.
+function isManagedCheckoutPath(target: string): boolean {
+  const checkout = canonicalDir(target);
+  return basename(checkout) === "worktree" && basename(dirname(checkout)).startsWith("agent-team-");
+}
+
 export async function rememberActiveWorkspace(
   workspaceRoot: string,
   options: { conversationId?: string; home?: string } = {},
@@ -76,7 +137,8 @@ export async function rememberActiveWorkspace(
     const incomingTemp = isTempWorkspacePath(trimmed);
     await new ConfigFiles("global", undefined, options.home).update(ACTIVE_WORKSPACE_FILE, (previous) => {
       const prevRoot = typeof previous.workspace_root === "string" ? previous.workspace_root.trim() : "";
-      if (incomingTemp && prevRoot.length > 0 && isAbsolute(prevRoot) && !isTempWorkspacePath(prevRoot)) {
+      if (incomingTemp && prevRoot.length > 0 && isAbsolute(prevRoot)
+        && (!isTempWorkspacePath(prevRoot) || (isManagedCheckoutPath(trimmed) && !isManagedCheckoutPath(prevRoot)))) {
         return previous;
       }
       return {

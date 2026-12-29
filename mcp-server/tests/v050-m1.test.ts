@@ -1093,11 +1093,11 @@ describe("v0.5.0 M1 — Doctor reuses the wake consumer health (R18)", () => {
 
   const teamDirectory = (home: string): string => join(home, ".gemini", "config", "agent-team");
 
-  const enableSidecar = (home: string): void => {
+  const enableSidecar = (home: string, entry: Record<string, unknown> = { enabled: true }): void => {
     mkdirSync(join(home, ".gemini", "config"), { recursive: true });
     writeFileSync(
       join(home, ".gemini", "config", "config.json"),
-      JSON.stringify({ sidecars: { "agent-team/team-wake": { enabled: true } } }),
+      JSON.stringify({ sidecars: { "agent-team/team-wake": entry } }),
       "utf8",
     );
   };
@@ -1166,10 +1166,14 @@ describe("v0.5.0 M1 — Doctor reuses the wake consumer health (R18)", () => {
     });
   });
 
-  it("reports ok only when the channel is live and the consumer heartbeats", async () => {
-    const home = makeTempDir("v050-r18-ready-home-");
+  it.each([
+    { label: "explicit", entry: { enabled: true } },
+    { label: "host-metadata", entry: { projectId: "team-project", schemaVersion: 1 } },
+    { label: "heartbeat-only" },
+  ])("reports ok when the channel and consumer are live ($label)", async ({ label, entry }) => {
+    const home = makeTempDir(`v050-r18-ready-${label}-home-`);
     const ws = makeTempDir("v050-r18-ready-ws-");
-    enableSidecar(home);
+    if (entry !== undefined) enableSidecar(home, entry);
     writeConsumerState(home);
     const report = await runTeamDoctor({
       workspaceRoot: ws,
