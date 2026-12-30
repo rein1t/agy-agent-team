@@ -1,6 +1,8 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, utimesSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, utimesSync } from "node:fs";
 import type { BigIntStats, Stats } from "node:fs";
-import { lstat, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath, rename, rm, unlink } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { executionDirectory, executionTtlMs, scanExecutionSnapshots } from "../external/execution-registry.js";
 import type { FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -113,6 +115,18 @@ export async function rememberBoard(board: { workspaceRoot: string; boardId: str
   await rememberActiveWorkspace(board.workspaceRoot, { home });
 }
 
+/** Forget only this workspace/board pair, without selecting another workspace. */
+export async function forgetBoard(board: { workspaceRoot: string; boardId: string }, home?: string): Promise<void> {
+  try {
+    await new ConfigFiles("global", undefined, home).update(RECENT_FILE, (value) => {
+      if (!Array.isArray(value.boards)) return value;
+      return { ...value, boards: value.boards.filter((item: unknown) =>
+        !isJsonObject(item) || typeof item.workspace_root !== "string" || typeof item.board_id !== "string"
+        || !sameWorkspace(item.workspace_root, board.workspaceRoot) || !sameWorkspace(item.board_id, board.boardId)) };
+    });
+  } catch { /* Preference cleanup cannot undo a committed deletion. */ }
+}
+
 function missingPath(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === "ENOENT" || code === "ENOTDIR";
@@ -207,6 +221,16 @@ async function directoryStillMatches(directory: CheckedDirectory): Promise<boole
 async function requireSameDirectory(directory: CheckedDirectory): Promise<void> {
   if (!await directoryStillMatches(directory)) {
     throw invalidArgument("the board directory changed after validation", { path: directory.path });
+  }
+}
+
+function assertSameDirectorySync(directory: CheckedDirectory): void {
+  for (const before of directory.chain) {
+    const current = lstatSync(before.path, { bigint: true });
+    if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== before.dev || current.ino !== before.ino
+      || relative(before.path, realpathSync(before.path)) !== "") {
+      throw invalidArgument("the board directory changed after validation", { path: before.path });
+    }
   }
 }
 
@@ -836,15 +860,15 @@ function isActivityTimestamp(value: unknown): boolean {
 }
 
 /** Checks persisted members, not their refreshed or truncated display projection. */
-function activityBlocksCleanup(text: string, boardId: string): boolean {
+function activityBlocksCleanup(text: string, boardId: string, strict = false): boolean {
   let document: unknown;
   try {
     document = JSON.parse(text);
   } catch {
     return true;
   }
-  if (!isJsonObject(document) || (Object.hasOwn(document, "board_id") && document.board_id !== boardId)) return true;
-  if (!Object.hasOwn(document, "members")) return false;
+  if (!isJsonObject(document) || ((strict || Object.hasOwn(document, "board_id")) && document.board_id !== boardId)) return true;
+  if (!Object.hasOwn(document, "members")) return strict;
   if (!Array.isArray(document.members)) return true;
   for (const member of document.members) {
     if (!isJsonObject(member)
@@ -868,13 +892,14 @@ export async function shouldSkipBoardCleanup(options: {
   boardDir: string;
   home?: string;
   signal: AbortSignal;
+  strict?: boolean;
 }): Promise<boolean> {
-  const { workspaceRoot, stateDir, boardId, boardDir, home, signal } = options;
+  const { workspaceRoot, stateDir, boardId, boardDir, home, signal, strict = false } = options;
   // Keep the directory checks independent of the leaf-file safety checks.
   const directory = await resolveBoardDirectory(workspaceRoot, stateDir, boardId).catch(() => null);
   if (directory === null || relative(directory.canonical, boardDir) !== "") return true;
   const activity = await readBoundedActivityFile(directory, MAX_ACTIVITY_BYTES);
-  if (activity === null || (activity !== undefined && activityBlocksCleanup(activity.text, boardId))) return true;
+  if (activity === null || (activity !== undefined && activityBlocksCleanup(activity.text, boardId, strict))) return true;
 
   const live = await probeRuntimeCapabilities({
     workspaceRoot, boardId, stateDir, signal, ...(home === undefined ? {} : { home }),
@@ -886,7 +911,189 @@ export async function shouldSkipBoardCleanup(options: {
     && (candidate.workspaceRoot === undefined || sameWorkspace(resolve(candidate.workspaceRoot), resolve(workspaceRoot)))
     && (candidate.stateDir === undefined
       || sameStateDir(candidate.workspaceRoot ?? workspaceRoot, candidate.stateDir, workspaceRoot, stateDir)))) return true;
-  return live.board?.members.some(member => member.status === "running" || member.status === "idle" || member.status === "blocked") === true;
+  if (strict && live.reason === "capability_unsupported" && !live.candidates?.length) return true;
+  return live.board?.members.some(member => strict ? member.status !== "killed"
+    : member.status === "running" || member.status === "idle" || member.status === "blocked") === true;
+}
+
+const RESERVED_STATE_ENTRIES = new Set(["artifacts", "avatars", "config.json", "native-bindings.json", "verify-leases"]);
+
+function deletionConflict(boardId: string, reason: string): TeamError {
+  return new TeamError("TEAM_CONFLICT", `Cannot delete this board: ${reason}.`, { board_id: boardId });
+}
+
+function statIfPresent(path: string): BigIntStats | undefined {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+function assertNoDeletionLocks(state: CheckedDirectory, board: CheckedDirectory, boardId: string): void {
+  for (const filename of [TASK_JOURNAL_FILE_NAME, "tasks.jsonl"]) {
+    if (statIfPresent(join(board.canonical, `${filename}.lock`)) !== undefined) {
+      throw deletionConflict(boardId, "the task journal is locked");
+    }
+  }
+  let current = state.canonical;
+  for (const name of ["verify-leases", boardId]) {
+    current = join(current, name);
+    const directory = statIfPresent(current);
+    if (directory === undefined) return;
+    if (directory.isSymbolicLink() || !directory.isDirectory() || relative(current, realpathSync(current)) !== "") {
+      throw deletionConflict(boardId, "the verification lease directory is unsafe");
+    }
+  }
+  // Do not guess staleness from mtime. Both legacy files and proper-lockfile
+  // directories can represent a live command. The verify owner can reap them.
+  if (readdirSync(current).some(name => /\.lock(?:\.reap-\d+)?$/iu.test(name))) {
+    throw deletionConflict(boardId, "a verification lease may still be held");
+  }
+}
+
+function assertUnchangedFile(path: string, before: BigIntStats | undefined, boardId: string): void {
+  const current = statIfPresent(path);
+  if (before === undefined ? current !== undefined : current === undefined || !sameBoardFileVersion(before, current)) {
+    throw deletionConflict(boardId, "on-disk deletion evidence changed during inspection");
+  }
+}
+
+/** The scan distinguishes absent first-run state from an unreadable or invalid snapshot. */
+async function executionDeletionEvidence(board: CheckedDirectory, boardId: string, state: CheckedDirectory): Promise<() => void> {
+  const path = executionDirectory(board.canonical);
+  const directory = await inspectDirectoryChain(board.workspace, path);
+  if (directory === null) return () => assertUnchangedFile(path, undefined, boardId);
+  if (!matchesDirectoryPrefix(board, directory)) throw deletionConflict(boardId, "the execution directory changed");
+  const before = statIfPresent(path);
+  if (before === undefined) throw deletionConflict(boardId, "the execution directory changed");
+  const files = new Map<string, BigIntStats>();
+  for (const name of readdirSync(path)) {
+    if (/\.lock$/iu.test(name)) throw deletionConflict(boardId, "an execution snapshot is locked");
+    if (!/\.json$/iu.test(name)) continue;
+    const file = join(path, name);
+    const stat = statIfPresent(file);
+    if (!/^[0-9a-f]{32}\.json$/u.test(name) || stat === undefined || !isPrivateBoundedFile(stat, 64 * 1024)) {
+      throw deletionConflict(boardId, "an execution snapshot is unsafe");
+    }
+    files.set(file, stat);
+  }
+  const scan = await scanExecutionSnapshots(path);
+  if (scan.degraded || scan.snapshots.length !== files.size) {
+    throw deletionConflict(boardId, "execution snapshots could not be verified");
+  }
+  for (const snapshot of scan.snapshots) {
+    const heartbeat = Date.parse(snapshot.heartbeat_at);
+    if (snapshot.board_id !== boardId || !sameWorkspace(snapshot.workspace_root, board.workspace)
+      || !sameWorkspace(snapshot.state_root, state.canonical) || !Number.isFinite(Date.parse(snapshot.started_at))
+      || !Number.isFinite(heartbeat) || Date.now() - heartbeat <= executionTtlMs()
+      || (snapshot.status !== "terminated" && snapshot.status !== "failed")) {
+      throw deletionConflict(boardId, "execution evidence is active or uncertain");
+    }
+    try {
+      process.kill(snapshot.pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ESRCH") continue;
+    }
+    throw deletionConflict(boardId, "an execution snapshot may still have a live process");
+  }
+  return () => {
+    assertSameDirectorySync(directory);
+    assertUnchangedFile(path, before, boardId);
+    for (const [file, stat] of files) assertUnchangedFile(file, stat, boardId);
+  };
+}
+
+async function diskDeletionEvidence(state: CheckedDirectory, board: CheckedDirectory, id: string, signal: AbortSignal): Promise<() => void> {
+  const journalPath = join(board.canonical, TASK_JOURNAL_FILE_NAME);
+  const markerPath = join(board.canonical, BOARD_ARCHIVE_FILE);
+  const activityPath = join(board.canonical, ACTIVITY_FILE_NAME);
+  const journal = statIfPresent(journalPath);
+  const marker = statIfPresent(markerPath);
+  const activityVersion = statIfPresent(activityPath);
+  if (await readArchiveMarker(board) === null) throw deletionConflict(id, "a valid archive marker is required");
+  if (journal === undefined || await readBoardTaskCounts(board, id, false, signal) === null) {
+    throw deletionConflict(id, "the board journal could not be verified");
+  }
+  const activity = await readBoundedActivityFile(board, MAX_ACTIVITY_BYTES);
+  if (activity === null || (activity !== undefined && activityBlocksCleanup(activity.text, id, true))) {
+    throw deletionConflict(id, "member activity is non-terminal or could not be verified");
+  }
+  const checkExecutions = await executionDeletionEvidence(board, id, state);
+  return () => {
+    assertSameDirectorySync(state);
+    assertSameDirectorySync(board);
+    assertUnchangedFile(journalPath, journal, id);
+    assertUnchangedFile(markerPath, marker, id);
+    assertUnchangedFile(activityPath, activityVersion, id);
+    checkExecutions();
+    assertNoDeletionLocks(state, board, id);
+  };
+}
+
+/** Irreversible removal, only for a validated, archived board with no live evidence. */
+export async function deleteArchivedBoard(options: {
+  workspaceRoot: string;
+  stateDir: string;
+  boardId: string;
+  signal: AbortSignal;
+  protectedBoardIds?: ReadonlySet<string>;
+  home?: string;
+  beforeRemove?: () => void | Promise<void>;
+}): Promise<{ board_id: string; deleted: true }> {
+  const { workspaceRoot, stateDir, signal, home, beforeRemove } = options;
+  const id = normalizeBoardId(options.boardId);
+  if (RESERVED_STATE_ENTRIES.has(id.toLowerCase())) throw invalidArgument("the target is not a board", { board_id: id });
+  signal.throwIfAborted();
+  const state = await inspectBoardState(workspaceRoot, stateDir);
+  const board = state === null ? null : await inspectBoardInState(state, id);
+  if (state === null || board === null) throw invalidArgument("the board directory does not exist", { board_id: id });
+  if ([...options.protectedBoardIds ?? []].some(protectedId => protectedId.toLowerCase() === id.toLowerCase())) {
+    throw deletionConflict(id, "an external member or a workspace lease is still active");
+  }
+  const checkDisk = await diskDeletionEvidence(state, board, id, signal);
+  checkDisk();
+  if (await shouldSkipBoardCleanup({ workspaceRoot, stateDir, boardId: id, boardDir: board.canonical, signal, home, strict: true })) {
+    throw deletionConflict(id, "member inactivity could not be verified");
+  }
+  checkDisk();
+  signal.throwIfAborted();
+  await beforeRemove?.();
+  const trash = join(state.canonical, `.deleting-${id}-${randomBytes(12).toString("hex")}`);
+  // Check named identities and both lock families in the same turn as rename.
+  // This is a portable snapshot check, not a lock on non-cooperating processes.
+  signal.throwIfAborted();
+  checkDisk();
+  try {
+    if (statIfPresent(trash) !== undefined) throw deletionConflict(id, "the quarantine path already exists");
+    renameSync(board.canonical, trash);
+  } catch (error) {
+    if (error instanceof TeamError) throw error;
+    throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not move the board into deletion quarantine.", { board_id: id });
+  }
+  invalidateSummaryDirectory(board.canonical);
+  const identity = board.chain.at(-1)!;
+  for (let attempt = 0; ; attempt++) {
+    const renamed = await inspectDirectoryChain(state.workspace, trash).catch(() => null);
+    const leaf = renamed?.chain.at(-1);
+    if (renamed === null || leaf?.dev !== identity.dev || leaf.ino !== identity.ino || !matchesDirectoryPrefix(state, renamed)) {
+      throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not verify the quarantined board. No further removal was attempted.", { board_id: id });
+    }
+    try {
+      // Recursive rm unlinks symbolic links rather than following their targets.
+      await rm(renamed.canonical, { recursive: true });
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (attempt >= 3 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) {
+        throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not finish removing the quarantined board.", { board_id: id });
+      }
+      await delay(50 * (attempt + 1));
+    }
+  }
+  await forgetBoard({ workspaceRoot, boardId: id }, home);
+  return { board_id: id, deleted: true };
 }
 
 type LockFsCallback<T = void> = (error: NodeJS.ErrnoException | null, value?: T) => void;
@@ -914,13 +1121,7 @@ function guardCleanupLock(directory: CheckedDirectory, journalPath: string, sign
     // proper-lockfile can retry, heartbeat or release long after its original
     // call. Check the original chain on each use, without yielding between
     // that check and the filesystem operation. Never follow a replaced path.
-    for (const before of directory.chain) {
-      const current = lstatSync(before.path, { bigint: true });
-      if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== before.dev || current.ino !== before.ino
-        || relative(before.path, realpathSync(before.path)) !== "") {
-        throw invalidArgument("the board directory changed after validation", { path: before.path });
-      }
-    }
+    assertSameDirectorySync(directory);
   };
   const lockStat = (target: string): BigIntStats => {
     assertSameDirectory();

@@ -599,6 +599,7 @@ const GIT_READ_ONLY_FORBIDDEN_SUBCOMMAND_FLAGS = new Set([
   "--ext-diff",
   "--textconv",
   "--output",
+  "--open-files-in-pager",
 ]);
 
 const RG_READ_ONLY_FORBIDDEN_FLAGS = new Set([
@@ -610,14 +611,14 @@ const RG_READ_ONLY_FORBIDDEN_FLAGS = new Set([
 function hasForbiddenOption(
   args: readonly string[],
   forbidden: ReadonlySet<string>,
-  forbiddenShortPrefixes: readonly string[] = [],
+  extras?: (entry: string, flag: string) => boolean,
 ): string | undefined {
   for (const entry of args) {
     if (entry === "--") break;
     const lower = entry.toLowerCase();
     const eqIndex = lower.indexOf("=");
     const flag = eqIndex >= 0 ? lower.slice(0, eqIndex) : lower;
-    if (forbidden.has(flag) || forbiddenShortPrefixes.some((prefix) => entry.startsWith(prefix))) {
+    if (forbidden.has(flag) || extras?.(entry, flag)) {
       return entry;
     }
   }
@@ -641,7 +642,7 @@ function readOnlyRunCommand(program: string, args: readonly string[]): GuardDeci
     // Before the subcommand, -c changes configuration and -C changes directory.
     // Match both case-sensitive spellings, with separate or attached values.
     const forbiddenGlobalFlag = hasForbiddenOption(
-      args.slice(0, git?.subcommandIndex), GIT_READ_ONLY_FORBIDDEN_GLOBAL_FLAGS, ["-c", "-C"],
+      args.slice(0, git?.subcommandIndex), GIT_READ_ONLY_FORBIDDEN_GLOBAL_FLAGS, (entry) => /^-[cC]/u.test(entry),
     );
     if (forbiddenGlobalFlag !== undefined) {
       return denied("refuses the git option \"" + forbiddenGlobalFlag + "\"");
@@ -652,7 +653,11 @@ function readOnlyRunCommand(program: string, args: readonly string[]): GuardDeci
       return denied("refuses the mutating git subcommand \"" + subcommand + "\"");
     }
     const options = args.slice(subcommandIndex + 1);
-    const forbiddenFlag = hasForbiddenOption(options, GIT_READ_ONLY_FORBIDDEN_SUBCOMMAND_FLAGS);
+    // git grep accepts the pager in short option bundles and as an abbreviated long option.
+    const forbiddenFlag = hasForbiddenOption(options, GIT_READ_ONLY_FORBIDDEN_SUBCOMMAND_FLAGS,
+      subcommand === "grep" ? (entry, flag) => /^-[^-]*O/u.test(entry)
+        || (flag.startsWith("--") && "--open-files-in-pager".startsWith(flag)) : undefined,
+    );
     if (forbiddenFlag !== undefined) {
       return denied("refuses the git option \"" + forbiddenFlag + "\"");
     }

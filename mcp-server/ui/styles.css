@@ -658,7 +658,8 @@ button > .choice-glide { inset: 0; border-radius: inherit; z-index: -1; }
 .connection-discard p { margin: 6px 0 14px; color: var(--muted); }
 .connection-discard-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .connection-discard-actions .btn { min-height: 32px; }
-.connection-discard-actions .btn-danger { color: var(--ink); }
+#connection-discard .btn-danger { color: var(--ink); }
+#board-delete-target { overflow-wrap: anywhere; }
 @media (forced-colors: active) { .connection-tabs button[aria-selected="true"] { border-color: Highlight; } }
 .settings-block { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--bg-panel); }
 .settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1271,7 +1272,7 @@ button > .choice-glide { inset: 0; border-radius: inherit; z-index: -1; }
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 
-.board-option-archive {
+.board-option-archive, .board-option-delete {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; padding: 0; border-radius: 999px;
   border: 1px solid transparent; background: transparent; color: var(--muted);
@@ -1282,7 +1283,9 @@ button > .choice-glide { inset: 0; border-radius: inherit; z-index: -1; }
   .board-option:is(:hover, :focus-within) .board-option-archive { opacity: 1; }
 }
 .board-option-archive:hover { background: var(--panel); color: var(--amber); border-color: var(--line-soft); }
-.board-option-archive svg { width: 13px; height: 13px; }
+.board-option-delete { color: var(--red); }
+.board-option-delete:hover { background: var(--panel); border-color: currentColor; }
+:is(.board-option-archive, .board-option-delete) svg { width: 13px; height: 13px; }
 
 .toast-undo {
   margin-left: 8px; padding: 1px 8px; min-height: 22px; border-radius: 999px;

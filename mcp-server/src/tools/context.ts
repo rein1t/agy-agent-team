@@ -86,6 +86,7 @@ type HostRootScope =
 /** Per-server dependencies. CLI reads never start or recover external members. */
 export function createToolContext(server: Server, mcpServerActive: boolean) {
   const boards = new Map<string, TaskBoard>();
+  const evictingBoards = new Set<string>();
   const boardRecoveries = new Map<string, Promise<void>>();
   // A read never restarts a paid model, so recovery is cheap enough to re-check:
   // the peer that owned an ext task when this process started may exit later.
@@ -193,6 +194,46 @@ export function createToolContext(server: Server, mcpServerActive: boolean) {
     await scan;
   }
 
+  function boardKey(boardDirectory: string): string {
+    return process.platform === 'win32' ? boardDirectory.toLowerCase() : boardDirectory;
+  }
+
+  function assertBoardAvailable(workspaceRoot: string, boardId: string): void {
+    if (evictingBoards.has(boardKey(resolve(workspaceRoot, stateDir, boardId)))) {
+      throw new TeamError('TEAM_CONFLICT', 'The board is being deleted.');
+    }
+  }
+
+  /** Hold off local reopens until the caller finishes the deletion attempt. */
+  async function evictBoard(workspaceRoot: string, boardId: string): Promise<() => void> {
+    assertBoardAvailable(workspaceRoot, boardId);
+    const key = boardKey(resolve(workspaceRoot, stateDir, boardId));
+    evictingBoards.add(key);
+    let releaseRuntime: (() => void) | undefined;
+    const release = () => {
+      releaseRuntime?.();
+      evictingBoards.delete(key);
+    };
+    try {
+      await boardRecoveries.get(key);
+      if (externalRuntimePromise !== undefined) {
+        const runtime = await externalRuntimePromise;
+        if (runtime.protectedBoardIdsForWorkspace(workspaceRoot).has(boardId.toLowerCase())) {
+          throw new TeamError('TEAM_CONFLICT', 'The board still has an active runtime or retained workspace lease.');
+        }
+        releaseRuntime = await runtime.evictInactiveBoard(workspaceRoot, stateDir, boardId, boards.get(key));
+      }
+      const cached = boards.get(key);
+      boards.delete(key);
+      boardRecoveryScans.delete(key);
+      await cached?.close();
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   async function boardFor(args: { workspace_root?: string; board_id?: string }, signal: AbortSignal): Promise<TaskBoard> {
     const boardId = normalizeBoardId(args.board_id);
     const workspaceRoot = await resolveWorkspace(args.workspace_root, signal);
@@ -200,15 +241,16 @@ export function createToolContext(server: Server, mcpServerActive: boolean) {
     const boardDirectory = resolve(workspaceRoot, stateDir, boardId);
     assertOutsidePlugin(boardDirectory);
     // Use the OS path identity, including case folding on Windows.
-    const key = process.platform === 'win32' ? boardDirectory.toLowerCase() : boardDirectory;
-    const cached = boards.get(key);
-    if (cached) {
-      await recoverBoardIfNeeded(key, cached);
-      return cached;
+    assertBoardAvailable(workspaceRoot, boardId);
+    const key = boardKey(boardDirectory);
+    let board = boards.get(key);
+    if (board === undefined) {
+      board = new TaskBoard({ workspaceRoot, boardId, stateDir, maxTasks });
+      boards.set(key, board);
     }
-    const board = new TaskBoard({ workspaceRoot, boardId, stateDir, maxTasks });
-    boards.set(key, board);
     await recoverBoardIfNeeded(key, board);
+    assertBoardAvailable(workspaceRoot, boardId);
+    if (boards.get(key) !== board) throw new TeamError('TEAM_CONFLICT', 'The board was evicted.');
     return board;
   }
 
@@ -242,7 +284,7 @@ export function createToolContext(server: Server, mcpServerActive: boolean) {
 
   return {
     server, stateDir, maxTasks, hostRoots, appWorkspace, resolveWorkspace, boardFor,
-    externalRuntime, verifyRedactorFor, assertActive, closeBoards,
+    externalRuntime, verifyRedactorFor, assertActive, evictBoard, closeBoards,
     get providerEnv() { return configuredProviderEnv ?? process.env; },
     get currentRuntime() { return externalRuntimePromise; },
     get closing() { return closing; },

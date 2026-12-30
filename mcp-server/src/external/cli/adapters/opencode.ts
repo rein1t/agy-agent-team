@@ -8,7 +8,7 @@ import { ConfiguredJsonError } from "../../provider-diagnostic.js";
 import { boundedInteger, MAX_CATALOG_MODELS, MAX_CONTEXT_WINDOW, MAX_OUTPUT_TOKENS, type ProviderCatalogModel } from "../../provider-presets.js";
 import { nonNegativeFiniteNumber } from "../../runtime-usage.js";
 import { assertCliArguments, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
-import { changedWorkspaceFile, CliTurnSession, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
+import { changedWorkspaceFile, CliTurnSession, MAX_LINE, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
 import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, opencodeCliModels } from "../protocol-metadata.js";
@@ -213,6 +213,7 @@ function failure(error: unknown): CliTurnEvent {
 
 function createOpencodeNormalizer(cwd: string, readOnly: boolean, redact: CliTurnSession["redact"]) {
   const reply: string[] = [];
+  let replyLength = 0;
   let input = 0;
   let cacheRead = 0;
   let output = 0;
@@ -239,7 +240,11 @@ function createOpencodeNormalizer(cwd: string, readOnly: boolean, redact: CliTur
       else if (isThinking || type === "text") {
         if (typeof part.text !== "string") events.push({ type: "malformed" });
         else if (isThinking) events.push({ type: "item", completed: true, failed: false, item: { kind: "thinking", text: part.text } });
-        else reply.push(part.text);
+        else if (replyLength + part.text.length > MAX_LINE) events.push({ type: "malformed" });
+        else if (part.text.length > 0) {
+          replyLength += part.text.length;
+          reply.push(part.text);
+        }
       } else if (type === "step_finish") {
         if (!isJsonObject(event.part) || (part.reason !== undefined && typeof part.reason !== "string")) {
           return [...events, { type: "malformed" }];

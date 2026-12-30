@@ -92,6 +92,8 @@ export class ExternalRuntime {
   private readonly env: NodeJS.ProcessEnv;
   private readonly wakeWriter: (input: WakeInput) => Promise<unknown>;
   private readonly boards = new Map<string, BoardState>();
+  private readonly evictedBoards = new WeakSet<TaskBoard>();
+  private readonly evictingBoardDirs = new Set<string>();
   private readonly activityTimers = new Map<BoardState, ReturnType<typeof setTimeout>>();
   private activityClosing = false;
   private readonly delivery: RuntimeDelivery;
@@ -554,7 +556,59 @@ export class ExternalRuntime {
     return this.members.close();
   }
 
+  private protectsBoard(state: BoardState): boolean {
+    return this.handover.hasRetainedLease(state)
+      || [...state.members.values()].some(record => !record.killed || record.workspaceLease != null);
+  }
+
+  /** Strict, read-only deletion guard; deliberately broader than the cleanup heuristic. */
+  protectedBoardIdsForWorkspace(workspaceRoot: string): Set<string> {
+    if (typeof workspaceRoot !== "string" || !path.isAbsolute(workspaceRoot)) {
+      throw runtimeError("TEAM_INVALID_ARGUMENT", "Board deletion requires an absolute workspace root.");
+    }
+    const root = canonicalPath(workspaceRoot);
+    const protectedIds = new Set<string>();
+    for (const state of this.boards.values()) {
+      if (canonicalPath(state.workspaceRoot) === root && this.protectsBoard(state)) {
+        protectedIds.add(state.boardId.toLowerCase());
+      }
+    }
+    return protectedIds;
+  }
+
+  /** Drain and detach inactive runtime shells so a later open gets a fresh board handle. */
+  async evictInactiveBoard(workspaceRoot: string, stateDir: string, boardId: string, cached?: TaskBoard): Promise<() => void> {
+    const target = canonicalPath(path.resolve(workspaceRoot, stateDir, boardId));
+    if (this.evictingBoardDirs.has(target)) throw runtimeError("TEAM_CONFLICT", "The board is being deleted.");
+    this.evictingBoardDirs.add(target);
+    const release = () => { this.evictingBoardDirs.delete(target); };
+    try {
+      const states = [...this.boards.values()].filter(state => canonicalPath(state.boardDir) === target);
+      if (states.some(state => this.protectsBoard(state) || state.waiters.size > 0)) {
+        throw runtimeError("TEAM_CONFLICT", "The board still has an active runtime or retained workspace lease.");
+      }
+      await Promise.all(states.map(async state => {
+        await this.flushActivity(state);
+        await state.wakeChain;
+      }));
+      if (states.some(state => this.protectsBoard(state) || state.waiters.size > 0 || state.dirty || state.activityWriteQueued)) {
+        throw runtimeError("TEAM_CONFLICT", "The board runtime changed while preparing deletion.");
+      }
+      if (cached !== undefined) this.evictedBoards.add(cached);
+      for (const state of states) {
+        this.evictedBoards.add(state.board);
+        this.boards.delete(state.key);
+      }
+      await Promise.all(states.map(state => state.board.close()));
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   private boardState(board: TaskBoard): BoardState {
+    if (this.evictedBoards.has(board)) throw runtimeError("TEAM_CONFLICT", "The board runtime was evicted.");
     if (!isRecord(board)) {
       throw runtimeError("TEAM_INVALID_ARGUMENT", "a task board is required", { field: "board" });
     }
@@ -564,10 +618,11 @@ export class ExternalRuntime {
     if (typeof workspaceRoot !== "string" || typeof stateDir !== "string" || typeof boardId !== "string") {
       throw runtimeError("TEAM_INVALID_ARGUMENT", "the task board is not initialized", { field: "board" });
     }
+    const boardDir = path.join(stateDir, boardId);
+    if (this.evictingBoardDirs.has(canonicalPath(boardDir))) throw runtimeError("TEAM_CONFLICT", "The board is being deleted.");
     const key = JSON.stringify([canonicalPath(workspaceRoot), canonicalPath(stateDir), boardId]);
     const existing = this.boards.get(key);
     if (existing !== undefined) return existing;
-    const boardDir = path.join(stateDir, boardId);
     const externalDir = path.join(boardDir, EXTERNAL_DIR_NAME);
     const state: BoardState = {
       key,

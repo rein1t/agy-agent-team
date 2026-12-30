@@ -9,7 +9,7 @@ import { ConfiguredJsonError } from "../../provider-diagnostic.js";
 import { conservativeRedact, redactCredentialShapes, REDACTED } from "../../redaction-shapes.js";
 import { nonNegativeFiniteNumber } from "../../runtime-usage.js";
 import { assertCliArguments, readEnvValue, resolveCliBinary, type CliArgumentPolicy, type CliBinarySpec } from "../binary.js";
-import { CliTurnSession, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
+import { CliTurnSession, MAX_LINE, messageText, normalizeCliUsage, type CliToolEvent, type CliTurnEvent } from "../jsonl-stream.js";
 import { buildCliChildEnv, runCliProcess } from "../process.js";
 import { buildCliPrompt, type CliMember } from "../prompt.js";
 import { CLI_DEFAULT_BASE_URLS, CLI_DISPLAY_NAMES, dshCliModels } from "../protocol-metadata.js";
@@ -141,6 +141,7 @@ function dshUsage(usage: JsonObject): Usage {
 
 function createDshNormalizer(readOnly: boolean, redact: CliTurnSession["redact"]) {
   const reply: string[] = [];
+  let replyLength = 0;
   const toolNames = new Map<string, string>();
   let latestUsage: JsonObject | undefined;
   let terminal = false;
@@ -195,7 +196,12 @@ function createDshNormalizer(readOnly: boolean, redact: CliTurnSession["redact"]
       case "text": {
         const value = event.text ?? event.delta ?? event.content;
         if (typeof value !== "string" && !Array.isArray(value)) return { type: "malformed" };
-        reply.push(messageText(value));
+        const chunk = messageText(value);
+        if (replyLength + chunk.length > MAX_LINE) return { type: "malformed" };
+        if (chunk.length > 0) {
+          replyLength += chunk.length;
+          reply.push(chunk);
+        }
         return;
       }
       case "thinking": case "reasoning": {

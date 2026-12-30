@@ -239,6 +239,17 @@ describe("dsh headless CLI stream", () => {
     expect(onSessionId).not.toHaveBeenCalled();
   });
 
+  it("kills the child when individually valid text deltas exceed the reply cap", async () => {
+    const chunk = { type: "text", delta: "x".repeat(64 * 1024) };
+    const { env, invocation } = fixture({ events: [session, ...Array.from({ length: 17 }, () => chunk), final],
+      body: "setInterval(() => {}, 1000);" });
+    const onSessionId = vi.fn();
+    const result = await run({ cwd: root, env, name: "agent", readOnly: true, onSessionId }, { signal: AbortSignal.timeout(5000) });
+    expect(result).toMatchObject({ stopReason: "error", content: [], errorMessage: /invalid event stream/u });
+    expect(onSessionId).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(() => process.kill(invocation().pid, 0)).toThrow());
+  });
+
   it("redacts the opaque child credential from replies without hiding the relay URL", async () => {
     const { env } = fixture({ events: [session], body: `
       console.log(JSON.stringify({ type: "final", text: "reply marker " + process.env.DEEPSEEK_API_KEY + " " + process.env.DEEPSEEK_BASE_URL }));

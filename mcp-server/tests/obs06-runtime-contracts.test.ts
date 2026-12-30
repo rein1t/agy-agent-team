@@ -212,6 +212,8 @@ type PublicMethods = Assert<ShapeEqual<ExternalRuntime, {
   kill(board: TaskBoard, memberId: string): Promise<KillResult>;
   activeWorktreePaths(workspaceRoot: string): string[];
   activeBoardIdsForWorkspace(workspaceRoot: string): Set<string>;
+  protectedBoardIdsForWorkspace(workspaceRoot: string): Set<string>;
+  evictInactiveBoard(workspaceRoot: string, stateDir: string, boardId: string, cached?: TaskBoard): Promise<() => void>;
   switchModel(board: TaskBoard, memberId: string, newModelAlias: string, options?: SwitchModelOptions): Promise<SwitchModelResult>;
   retryTaskWithModel(board: TaskBoard, args: RetryTaskWithModelArgs, signal?: AbortSignal): Promise<RetryTaskWithModelResult>;
   close(): Promise<void>;

@@ -77,6 +77,11 @@ const uiBoardArchiveArgs = uiBoundArgs.extend({
   workspace_root: uiSelectBoardArgs.shape.workspace_root.optional(),
   board_id: uiSelectBoardArgs.shape.board_id.optional(),
 });
+const uiBoardDeleteArgs = uiBoundArgs.extend({
+  workspace_root: uiSelectBoardArgs.shape.workspace_root,
+  board_id: uiSelectBoardArgs.shape.board_id,
+  confirm_board_id: z.string().min(1).max(64),
+});
 const uiAvatarPackId = z.string().regex(AVATAR_PACK_ID_PATTERN);
 const uiAvatarKey = z.string().regex(AVATAR_KEY_PATTERN);
 const uiAvatarPackScope = z.enum(['builtin', 'global', 'workspace']);
@@ -194,6 +199,7 @@ export const uiTools: Tool[] = [
   appTool('team_ui_sidecar_enable', 'Enable team-wake Sidecar; preserve other settings.', uiBoundArgs),
   appTool('team_ui_task_diff', 'Read scoped task diff; workspace fallback requires opt-in.', uiTaskDiffArgs, true),
   appTool('team_ui_board_archive', 'Archive or restore board without deleting data.', uiBoardArchiveArgs),
+  appTool('team_ui_board_delete', 'Permanently delete an archived, inactive board after explicit confirmation.', uiBoardDeleteArgs),
   appTool('team_ui_boards_cleanup', 'Archive completed inactive boards in this workspace.', uiBoundArgs),
   appTool('team_ui_runtime_policy_get', 'Read scoped and effective runtime policy.', uiScopeArgs, true),
   appTool('team_ui_runtime_policy_save', 'Patch or reset scoped runtime policy.', uiRuntimePolicySaveArgs),
@@ -347,6 +353,14 @@ export function applyLiveMemberCapabilities(node: UiNode, member: MemberCapabili
 export function registerUiTools(context: ToolContext) {
   const { server, appWorkspace, hostRoots, stateDir, boardFor, assertActive, externalRuntime } = context;
   const viewerSessions = new Map<string, ViewSession>();
+  const deletingViews = new Set<string>();
+  const viewBoardKey = (root: string, id: string) => process.platform === 'win32'
+    ? `${root.toLowerCase()}\0${id.toLowerCase()}` : `${root}\0${id}`;
+  function assertViewAvailable(board: TaskBoard): void {
+    if (deletingViews.has(viewBoardKey(board.workspaceRoot, board.boardId))) {
+      throw new TeamError('TEAM_CONFLICT', 'The board is being deleted.');
+    }
+  }
   const { dispatchUiControl, handleRuntimeControlTool } = registerUiControls(context, requireView);
 
   function hasUiHost(): boolean {
@@ -355,6 +369,7 @@ export function registerUiTools(context: ToolContext) {
   }
 
   function openView(board: TaskBoard): string {
+    assertViewAvailable(board);
     const now = Date.now();
     for (const [token, session] of viewerSessions) {
       if (session.expiresAt <= now) viewerSessions.delete(token);
@@ -376,6 +391,7 @@ export function registerUiTools(context: ToolContext) {
       viewerSessions.delete(token);
       throw new TeamError('TEAM_UI_VIEW_EXPIRED', 'This view has expired or cannot be used here. Reopen the board.');
     }
+    assertViewAvailable(session.board);
     // Touch the entry in LRU order; closing a pane does not send teardown.
     viewerSessions.delete(token);
     session.expiresAt = now + VIEW_TTL_MS;
@@ -598,7 +614,7 @@ export function registerUiTools(context: ToolContext) {
   // Selection and archive must resolve the exact same set of workspace/board pairs.
   async function menuTarget(signal: AbortSignal, bound: TaskBoard | undefined, root: string, id: string) {
     const boardId = normalizeBoardId(id);
-    const { boards, workspaces } = await availableBoards(signal, bound, { includeArchived: true });
+    const { boards, workspaces } = await availableBoards(signal, bound, { includeArchived: true, switchWorkspaceRoot: root });
     const option = boards.find((choice) =>
       sameWorkspace(choice.workspace_root, root) && sameWorkspace(choice.board_id, boardId));
     if (!option) throw new TeamError('TEAM_UNAUTHORIZED', 'This board is unavailable in the current app.');
@@ -857,7 +873,7 @@ export function registerUiTools(context: ToolContext) {
         const { option, boards, workspaces } = await menuTarget(signal, bound, args.workspace_root, args.board_id);
         const board = await boardFor(option, signal);
         await rememberBoard(board);
-        return boardSelection(board, boards, openView(board), workspaces);
+        return boardSelection(board, boards, openView(board), workspaces, board.workspaceRoot);
       }
       case 'team_ui_approval_get': {
         const { view_token } = validateExternal(uiBoundArgs, rawArgs);
@@ -965,6 +981,48 @@ export function registerUiTools(context: ToolContext) {
         // board.stateDir is already absolute, resolved against the *current* workspace.
         const result = await archiveBoard(root, stateDir, id, args.archived !== false);
         return uiResult({ ...result });
+      }
+      case 'team_ui_board_delete': {
+        requireAppHost();
+        const args = validateExternal(uiBoardDeleteArgs, rawArgs);
+        const board = requireView(args.view_token);
+        const confirmedBoardId = normalizeBoardId(args.confirm_board_id);
+        const { option } = await menuTarget(signal, board, args.workspace_root, args.board_id);
+        const { workspace_root: workspaceRoot, board_id: boardId } = option;
+        if (confirmedBoardId !== boardId) {
+          throw new TeamError('TEAM_INVALID_ARGUMENT', 'The confirmation must match board_id exactly.');
+        }
+        const key = viewBoardKey(workspaceRoot, boardId);
+        const isTarget = (candidate: TaskBoard) => viewBoardKey(candidate.workspaceRoot, candidate.boardId) === key;
+        const runtime = await context.currentRuntime;
+        const protectedBoardIds = runtime?.protectedBoardIdsForWorkspace(workspaceRoot);
+        const { deleteArchivedBoard } = await import('../ui/board-recovery.js');
+        let releaseEviction: (() => void) | undefined;
+        try {
+          assertActive(signal);
+          const result = await deleteArchivedBoard({ workspaceRoot, stateDir, boardId, signal, protectedBoardIds,
+            beforeRemove: async () => {
+              if (deletingViews.has(key)) throw new TeamError('TEAM_CONFLICT', 'The board is being deleted.');
+              deletingViews.add(key);
+              try {
+                const release = await context.evictBoard(workspaceRoot, boardId);
+                releaseEviction = () => { release(); deletingViews.delete(key); };
+              } catch (error) {
+                deletingViews.delete(key);
+                throw error;
+              }
+            },
+          });
+          return uiResult({ ...result, workspace_root: workspaceRoot, deleted_current: isTarget(board) });
+        } finally {
+          if (releaseEviction !== undefined) {
+            // Evicted sessions reference a closed TaskBoard even if a late disk check fails.
+            for (const [token, session] of viewerSessions) {
+              if (isTarget(session.board)) viewerSessions.delete(token);
+            }
+            releaseEviction();
+          }
+        }
       }
       case 'team_ui_boards_cleanup': {
         const { view_token } = validateExternal(uiBoundArgs, rawArgs);

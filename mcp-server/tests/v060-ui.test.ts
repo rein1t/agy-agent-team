@@ -26,6 +26,7 @@ class Control {
   disabled = false;
   checked = false;
   hidden = false;
+  open = false;
   scrollTop = 0;
   animate?: ReturnType<typeof vi.fn>;
   getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; }
@@ -45,6 +46,8 @@ class Control {
   removeAttribute(key: string) { this.attributes.delete(key); }
   toggleAttribute() {}
   contains(node: Control): boolean { return this === node || this.children.some(child => child.contains(node)); }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   focus() { if (this.ownerDocument && this.isConnected) this.ownerDocument.activeElement = this; }
   remove() {
     if (!this.parent) return;
@@ -91,6 +94,8 @@ type Views = {
     renderBoardMenu(): void;
     updateHeader(): void;
   }>;
+  reportBoardOperationError(ctx: unknown, recoverStaleBoard: () => void, key: string, result?: unknown): void;
+  t(key: string, params?: Record<string, string>): string;
   setLocale(locale: "en" | "zh-CN"): void;
   formatArtifactCopyPath(path: string, root: string | undefined, mode: "relative" | "absolute"): { text: string; isAbsolute: boolean };
   createDrawerView: ViewFactory<{ renderDrawer(force?: boolean): void; refreshDrawerLocale(): void; syncTaskWorktree(): void }>;
@@ -104,7 +109,7 @@ beforeAll(async () => {
   const { outputFiles } = await build({
     stdin: {
       resolveDir: resolve(import.meta.dirname, "../ui"),
-      contents: ["snapshot-reader", "runtime-policy-view", "member-view", "chrome-view", "drawer-view", "i18n/index"]
+      contents: ["snapshot-reader", "runtime-policy-view", "member-view", "chrome-view", "drawer-view", "i18n/index", "view-context"]
         .map(name => `export * from "./${name}.ts";`).join("\n"),
     },
     platform: "browser", target: "es2022", bundle: true, globalName: "Views", format: "iife", write: false,
@@ -142,9 +147,9 @@ function mount() {
     navigator: { clipboard: { writeText: copy } },
   }) as Views;
   const fields = new Map<string, Control>();
-  const control = (name: string) => {
+  const control = (name: string, tag = "div") => {
     if (!fields.has(name)) {
-      const field = new Control("div", documentFocus);
+      const field = new Control(tag, documentFocus);
       fields.set(name, field);
       body.append(field);
     }
@@ -172,12 +177,21 @@ function mount() {
   return { ctx, state, views, control, copy, callServerTool, documentFocus };
 }
 
-function mainFunctions(names: string[], expression: string): string {
-  const main = readFileSync(resolve(import.meta.dirname, "../ui/main.ts"), "utf8");
-  const source = ts.createSourceFile("main.ts", main, ts.ScriptTarget.Latest, true);
-  const methods = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
+function sourceFunctions(file: string, names: string[], expression: string): string {
+  const text = readFileSync(resolve(import.meta.dirname, `../ui/${file}`), "utf8");
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const methods: ts.FunctionDeclaration[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? "")) methods.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
   expect(methods).toHaveLength(names.length);
   return transformSync(methods.map(node => node.getText(source)).join("\n") + "\n" + expression, { loader: "ts" }).code;
+}
+
+function mainFunctions(names: string[], expression: string): string {
+  return sourceFunctions("main.ts", names, expression);
 }
 
 function deferred() {
@@ -412,6 +426,212 @@ describe("open board menu directory refresh", () => {
     expect(menu.text).not.toContain("next");
     expect(documentFocus.activeElement).toBe(menu.querySelector("[aria-current=true]"));
     expectOpen();
+  });
+});
+
+describe("archived board deletion and mutation diagnostics", () => {
+  const error = (code: string, message = "Host failure at C:\\private\\journal.json") => ({
+    isError: true, structuredContent: { error: { code, message } },
+  });
+  const deleted = (deleted_current: boolean) => ({
+    structuredContent: { deleted: true, board_id: "old", workspace_root: "/workspace", deleted_current },
+  });
+
+  function fixture() {
+    const f = mount();
+    const { state, control, views, ctx } = f;
+    state.boards = [
+      { board_id: "old", workspace_root: "/workspace", task_count: 1, archived: true },
+      { board_id: "b", workspace_root: "/workspace", task_count: 1 },
+    ];
+    views.setLocale("en");
+    const dialog = control("boardDelete", "dialog");
+    const [id, root, cancel, confirm] = ["id", "root", "cancel", "confirm"].map(name => {
+      const slot = new Control(name === "cancel" || name === "confirm" ? "button" : "bdi", f.documentFocus);
+      slot.id = `board-delete-${name}`;
+      dialog.append(slot);
+      return slot;
+    }) as [Control, Control, Control, Control];
+    const refreshBoardsForAutoFollow = vi.fn(async (_allowSelection: boolean) => {
+      expect(state.includeArchived).toBe(true);
+    });
+    const recoverStaleBoard = vi.fn();
+    const recoverBoard = vi.fn();
+    const runPoll = vi.fn();
+    const actions = { connectionLocked: () => false, refreshBoardsForAutoFollow, recoverStaleBoard, recoverBoard, runPoll };
+    const chrome = views.createChromeView(ctx, actions);
+    const menu = control("boardMenu");
+    control("boardTrigger").fire("click");
+    const openDelete = () => {
+      const opener = menu.querySelector(".board-option-delete")!;
+      opener.fire("click");
+      expect(dialog.open).toBe(true);
+      return opener;
+    };
+    const showArchived = () => {
+      menu.querySelector(".board-menu-footer")!.children[1]!.fire("click");
+      expect(state.includeArchived).toBe(true);
+    };
+    return { ...f, ...actions, chrome, dialog, id, root, cancel, confirm, menu, openDelete, showArchived };
+  }
+
+  it("only exposes deletion for archived rows when enabled and only submits after confirmation", async () => {
+    const f = fixture();
+    expect(f.menu.querySelector(".board-option-delete")).toBeUndefined();
+    f.showArchived();
+    expect(f.menu.querySelectorAll(".board-option-delete")).toHaveLength(1);
+    expect(f.menu.querySelectorAll(".board-option-archive")).toHaveLength(1);
+    const opener = f.openDelete();
+    expect(opener.parent?.text).toContain("old [Archived]");
+    expect(opener.title).toBe("Permanently delete board old");
+    expect(opener.getAttribute("aria-label")).toBe(opener.title);
+    expect(opener.dataset.boardMenuFocus).toBe('delete:["/workspace","old"]');
+    expect(opener.dataset.boardMenuFallback).toBe('select:["/workspace","old"]');
+    expect(f.documentFocus.activeElement).toBe(f.cancel);
+    expect(f.id.textContent).toBe("old");
+    expect(f.root.textContent).toBe("/workspace");
+    f.cancel.fire("click");
+    expect(f.dialog.open).toBe(false);
+    expect(f.documentFocus.activeElement).toBe(opener);
+
+    f.openDelete();
+    f.views.setLocale("zh-CN");
+    f.chrome.renderBoardMenu();
+    expect(f.documentFocus.activeElement).toBe(f.cancel);
+    const escape = { preventDefault: vi.fn() };
+    f.dialog.dispatch("cancel", escape);
+    expect(escape.preventDefault).toHaveBeenCalledOnce();
+    expect(f.dialog.open).toBe(false);
+    const localizedOpener = f.menu.querySelector(".board-option-delete")!;
+    expect(f.documentFocus.activeElement).toBe(localizedOpener);
+    expect(localizedOpener.title).toBe("永久删除看板 old");
+    expect(f.callServerTool).not.toHaveBeenCalled();
+
+    const pending = deferred();
+    f.callServerTool.mockReturnValueOnce(pending.promise);
+    f.openDelete();
+    f.confirm.fire("click");
+    expect(f.confirm.disabled).toBe(true);
+    f.confirm.fire("click"); // Even a synthetic duplicate is ignored.
+    expect(f.callServerTool).toHaveBeenCalledExactlyOnceWith("team_ui_board_delete", {
+      view_token: "a", workspace_root: "/workspace", board_id: "old", confirm_board_id: "old",
+    });
+    pending.resolve(deleted(false));
+    await setImmediate();
+    expect(f.dialog.open).toBe(false);
+    expect(f.confirm.disabled).toBe(false);
+    expect(f.ctx.showToast).toHaveBeenCalledWith("已永久删除看板「old」。", "ok");
+    expect(f.refreshBoardsForAutoFollow).toHaveBeenCalledExactlyOnceWith(false);
+    expect(f.control("boardSwitcher").dataset.open).toBe("true");
+    expect(f.menu.querySelector(".board-option-delete")).toBeUndefined();
+    expect(f.documentFocus.activeElement).toBe(f.menu.querySelector("[aria-current=true]"));
+    expect(f.state.boards.map(board => board.board_id)).toEqual(["b"]);
+    expect(f.control("includeArchived").checked).toBe(true);
+    expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("clears the current view and recovers when deleted_current=%s", async deletedCurrent => {
+    const f = fixture();
+    if (!deletedCurrent) {
+      // Current matches the target pair even if the directory uses different root casing.
+      f.state.boardId = "old";
+      f.state.workspaceRoot = "/WORKSPACE";
+    }
+    f.callServerTool.mockResolvedValueOnce(deleted(deletedCurrent));
+    f.showArchived();
+    f.openDelete();
+    f.confirm.fire("click");
+    await setImmediate();
+    expect(f.dialog.open).toBe(false);
+    expect(f.control("boardSwitcher").dataset.open).toBe("false");
+    expect(f.documentFocus.activeElement).toBe(f.control("boardTrigger"));
+    expect(f.recoverStaleBoard).toHaveBeenCalledExactlyOnceWith();
+    expect(f.refreshBoardsForAutoFollow).not.toHaveBeenCalled();
+  });
+
+  it.each(["TEAM_CONFLICT", "TEAM_UI_VIEW_EXPIRED"])("handles %s from delete without removing the row or replaying", async code => {
+    const f = fixture();
+    f.callServerTool.mockResolvedValueOnce(error(code, "Cannot delete this board: a valid archive marker is required."));
+    f.showArchived();
+    f.openDelete();
+    f.confirm.fire("click");
+    await setImmediate();
+    expect(f.dialog.open).toBe(false);
+    expect(f.confirm.disabled).toBe(false);
+    expect(f.state.boards.map(board => board.board_id)).toEqual(["old", "b"]);
+    expect(f.callServerTool).toHaveBeenCalledOnce();
+    if (code === "TEAM_UI_VIEW_EXPIRED") {
+      expect(f.ctx.showToast).toHaveBeenCalledWith(expect.stringContaining("session expired. Refreshing"), "info");
+      expect(f.recoverStaleBoard).toHaveBeenCalledExactlyOnceWith();
+    } else {
+      expect(f.ctx.showToast).toHaveBeenCalledWith(expect.stringMatching(/Archive the board first.*TEAM_CONFLICT/u), "error");
+      expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not clear a newer view when the server reports deletion of the original binding", async () => {
+    const f = fixture();
+    f.state.boardId = "old";
+    const pending = deferred();
+    f.callServerTool.mockReturnValueOnce(pending.promise);
+    f.showArchived();
+    f.openDelete();
+    f.confirm.fire("click");
+    f.state.token = "b";
+    f.state.boardId = "b";
+    pending.resolve(deleted(true));
+    await setImmediate();
+    expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+    expect(f.state.boards.map(board => board.board_id)).toEqual(["b"]);
+    expect(f.refreshBoardsForAutoFollow).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  describe.each(["menu", "settings"] as const)("%s archive", surface => {
+    function archiveFixture() {
+      const f = fixture();
+      const settingsArchive = new Script(sourceFunctions("settings-view.ts",
+        ["toggleArchiveCurrentBoard", "settingsActionGuard"], "toggleArchiveCurrentBoard;"))
+        .runInNewContext({ ...f.ctx, ctx: f.ctx, actionGeneration: 0, recoverStaleBoard: f.recoverStaleBoard,
+          reportBoardOperationError: f.views.reportBoardOperationError }) as () => Promise<void>;
+      const archive = async () => {
+        if (surface === "settings") await settingsArchive();
+        else { f.menu.querySelector(".board-option-archive")!.fire("click"); await setImmediate(); }
+      };
+      return { ...f, archive };
+    }
+
+    it.each([
+      ["TEAM_UNAUTHORIZED", "chrome.board.mutationUnauthorized"],
+      ["TEAM_CONFLICT", "chrome.board.mutationConflict"],
+      ["TEAM_INVALID_ARGUMENT", "chrome.board.mutationInvalid"],
+      ["TEAM_TASK_PERSISTENCE_UNCONFIRMED", "chrome.board.mutationUnconfirmed"],
+    ])("surfaces %s with localized guidance and without host paths", async (code, detail) => {
+      const f = archiveFixture();
+      f.callServerTool.mockResolvedValueOnce(error(code));
+      await f.archive();
+      expect(f.ctx.showToast).toHaveBeenCalledWith(expect.stringContaining(`${f.views.t(detail)} (${code})`), "error");
+      expect(f.ctx.showToast.mock.lastCall?.[0]).not.toMatch(/private|journal[.]json/u);
+      expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+    });
+
+    it("recovers automatically on expiry without replaying the write", async () => {
+      const f = archiveFixture();
+      f.callServerTool.mockResolvedValueOnce(error("TEAM_UI_VIEW_EXPIRED"));
+      await f.archive();
+      expect(f.ctx.showToast).toHaveBeenCalledWith(expect.stringContaining("session expired. Refreshing"), "info");
+      expect(f.recoverStaleBoard).toHaveBeenCalledExactlyOnceWith();
+      expect(f.callServerTool).toHaveBeenCalledOnce();
+      expect(f.runPoll).not.toHaveBeenCalled();
+    });
+
+    it("shows transport guidance without rendering exception text", async () => {
+      const f = archiveFixture();
+      f.callServerTool.mockRejectedValueOnce(new Error("Unexpected failure at /private/host/path"));
+      await f.archive();
+      expect(f.ctx.showToast).toHaveBeenCalledWith(expect.stringContaining("Check the server connection"), "error");
+      expect(f.ctx.showToast.mock.lastCall?.[0]).not.toContain("/private/host/path");
+      expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+    });
   });
 });
 

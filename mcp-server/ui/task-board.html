@@ -319,6 +319,16 @@
     <button class="btn btn-danger" id="connection-leave" type="button" data-i18n="chrome.discard.confirm">放弃未保存更改</button>
   </div>
 </dialog>
+<dialog class="connection-discard lg-glass lg-glass-regular lg-refract" id="board-delete" aria-labelledby="board-delete-title" aria-describedby="board-delete-note board-delete-target">
+  <h2 id="board-delete-title" data-i18n="chrome.board.deleteTitle">永久删除已归档看板？</h2>
+  <p id="board-delete-note" data-i18n="chrome.board.deleteWarning">这将永久删除看板及其历史记录，且无法撤销。</p>
+  <p id="board-delete-target"><span data-i18n="chrome.board.deleteBoardId">看板 ID</span>: <bdi id="board-delete-id"></bdi><br>
+    <span data-i18n="settings.scope.workspace">工作区</span>: <bdi id="board-delete-root"></bdi></p>
+  <div class="connection-discard-actions">
+    <button class="btn" id="board-delete-cancel" type="button" autofocus data-i18n="common.cancel">取消</button>
+    <button class="btn btn-danger" id="board-delete-confirm" type="button" data-i18n="chrome.board.deleteConfirm">永久删除</button>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="sr-only" id="live" aria-live="polite"></div>
 <!-- INLINE_SCRIPT -->

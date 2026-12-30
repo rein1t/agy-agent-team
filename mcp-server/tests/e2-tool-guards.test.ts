@@ -25,6 +25,10 @@ describe("read-only git option boundaries", () => {
     ["log", "-m", "-5"],
     ["ls-files", "-m", "-d"],
     ["grep", "-c", "foo"],
+    ["grep", "-n", "TODO", "--", "src/"],
+    ["grep", "-n", "--", "-Osh"],
+    ["grep", "-i", "-l", "-E", "TODO"],
+    ["grep", "-F", "--", "--open-files-in-pager=sh"],
     ["--no-pager", "diff", "-C50%"],
     ["diff", "--", "--output"],
   ]))("allows $command", ({ args }) => {
@@ -52,6 +56,18 @@ describe("read-only git option boundaries", () => {
     "blocks post-subcommand option %s", (option) => {
       expect(check(["diff", option])).toMatchObject({ blocked: true, reason: expect.stringContaining(`refuses the git option "${option}"`) });
     });
+
+  it.each(commands([
+    ["grep", "-Osh", "TODO"],
+    ["grep", "-O", "sh", "TODO"],
+    ["grep", "-nOsh", "TODO"],
+    ["grep", "-iO", "TODO"],
+    ["grep", "--open-files-in-pager=sh", "TODO"],
+    ["grep", "--open-files-in-pager", "sh", "TODO"],
+    ["grep", "--open-files-in-page", "TODO"],
+  ]))("blocks the pager option in $command", ({ args }) => {
+    expect(check(args)).toMatchObject({ blocked: true, reason: expect.stringContaining(`refuses the git option "${args[1]}"`) });
+  });
 
   it.each(commands([
     ["branch", "-D", "main"],
