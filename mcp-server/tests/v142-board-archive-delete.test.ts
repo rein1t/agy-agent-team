@@ -1,6 +1,7 @@
+import { lstatSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -12,15 +13,29 @@ import { createToolContext } from '../src/tools/context.js';
 import { registerUiTools } from '../src/tools/ui-tools.js';
 import { archiveBoard, deleteArchivedBoard, recentBoards, rememberActiveWorkspace } from '../src/ui/board-recovery.js';
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), renameSync: vi.fn(fs.renameSync), rmdirSync: vi.fn(fs.rmdirSync), unlinkSync: vi.fn(fs.unlinkSync) };
+});
+
+const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 const app = { extensions: { 'com.google.antigravity/ui': {} } };
 const signal = new AbortController().signal;
 const junction = process.platform === 'win32' ? 'junction' : 'dir';
 const cleanup: Array<() => Promise<unknown>> = [];
 
+function quarantineEntries(stateDir: string): Promise<string[]> {
+  return readdir(stateDir).then(entries => entries.filter(name => name.startsWith('.deleting-')));
+}
+
 afterEach(async () => {
   try {
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
   } finally {
+    vi.mocked(lstatSync).mockReset();
+    vi.mocked(renameSync).mockReset();
+    vi.mocked(rmdirSync).mockReset();
+    vi.mocked(unlinkSync).mockReset();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   }
@@ -284,6 +299,128 @@ describe('archived board deletion', () => {
       .rejects.toMatchObject({ code: 'TEAM_INVALID_ARGUMENT' });
     expect(await readFile(join(backup, 'archive.json'))).toEqual(marker);
     expect(await readFile(join(target.path, 'archive.json'))).toEqual(marker);
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it('does not create a quarantine when beforeRemove fails', async () => {
+    const { context, seed } = await fixture();
+    const target = await seed('hook-failure');
+    await target.archive();
+    const failure = new Error('Cache drain failed');
+    await expect(deleteArchivedBoard({ workspaceRoot: target.workspace_root, stateDir: context.stateDir,
+      boardId: target.board_id, signal, beforeRemove: () => { throw failure; } })).rejects.toBe(failure);
+    expect((await lstat(target.path)).isDirectory()).toBe(true);
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it('cleans up the private quarantine parent if the board rename fails', async () => {
+    const { context, seed } = await fixture();
+    const target = await seed('rename-failure');
+    await target.archive();
+    let parentMode: number | undefined;
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      if (from !== target.path || !basename(dirname(String(to))).startsWith('.deleting-')) return realFs.renameSync(from, to);
+      parentMode = realFs.lstatSync(dirname(String(to))).mode;
+      throw Object.assign(new Error('Rename failed'), { code: 'EBUSY' });
+    });
+    await expect(deleteArchivedBoard({ workspaceRoot: target.workspace_root, stateDir: context.stateDir,
+      boardId: target.board_id, signal })).rejects.toMatchObject({ code: 'TEAM_TASK_PERSISTENCE_UNCONFIRMED' });
+    expect(parentMode).toBeDefined();
+    if (process.platform !== 'win32') expect(parentMode! & 0o077).toBe(0);
+    expect((await lstat(target.path)).isDirectory()).toBe(true);
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it('unlinks a nested file symlink without modifying the external file', async ({ skip }) => {
+    const { other, seed } = await fixture();
+    const target = await seed('file-link');
+    await target.archive();
+    const external = join(other, 'sentinel.txt');
+    const nested = join(target.path, 'nested', 'child');
+    await writeFile(external, 'external file');
+    await mkdir(nested, { recursive: true });
+    try {
+      await symlink(external, join(nested, 'file-link'), 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+        skip(`Windows file symlink creation is unavailable: ${code}`);
+        return;
+      }
+      throw error;
+    }
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(external, 'utf8')).toBe('external file');
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it('removes a nested directory link without traversing into the external directory', async () => {
+    const { other, seed } = await fixture();
+    const target = await seed('directory-link');
+    await target.archive();
+    const nested = join(target.path, 'nested', 'child');
+    const external = join(other, 'outside');
+    await mkdir(nested, { recursive: true });
+    await mkdir(external);
+    await writeFile(join(external, 'sentinel.txt'), 'external directory');
+    await symlink(external, join(nested, 'linked-dir'), junction);
+    if (process.platform === 'win32') {
+      // Exercise the junction fallback even if this Windows host can unlink it.
+      vi.mocked(unlinkSync).mockImplementation(path => {
+        if (basename(String(path)) === 'linked-dir') throw Object.assign(new Error('Cannot unlink junction'), { code: 'EPERM' });
+        realFs.unlinkSync(path);
+      });
+    }
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(external)).toEqual(['sentinel.txt']);
+    expect(await readFile(join(external, 'sentinel.txt'), 'utf8')).toBe('external directory');
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== 'win32')('retries a busy quarantine parent after the staged board is gone', async () => {
+    const { seed } = await fixture();
+    const target = await seed('busy-quarantine');
+    await target.archive();
+    let attempts = 0;
+    vi.mocked(rmdirSync).mockImplementation(path => {
+      if (basename(String(path)).startsWith('.deleting-') && ++attempts === 1) {
+        throw Object.assign(new Error('Quarantine busy'), { code: 'EBUSY' });
+      }
+      realFs.rmdirSync(path);
+    });
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    expect(attempts).toBe(2);
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== 'win32')('keeps a nested directory pinned across a transient removal failure', async () => {
+    const { context, seed } = await fixture();
+    const target = await seed('busy-child');
+    await target.archive();
+    await mkdir(join(target.path, 'pinned-child'));
+    let pinnedPath: string | undefined;
+    vi.mocked(rmdirSync).mockImplementation(path => {
+      if (basename(String(path)) === 'pinned-child' && pinnedPath === undefined) {
+        pinnedPath = String(path);
+        throw Object.assign(new Error('Directory busy'), { code: 'EBUSY' });
+      }
+      realFs.rmdirSync(path);
+    });
+    vi.mocked(lstatSync).mockImplementation((path, options) => {
+      const stat = realFs.lstatSync(path, options);
+      if (pinnedPath !== undefined && path === pinnedPath && stat !== undefined && typeof stat.ino === 'bigint') {
+        // Inject a different identity on retry without changing the fixture.
+        stat.ino += 1n;
+      }
+      return stat;
+    });
+    await expect(deleteArchivedBoard({ workspaceRoot: target.workspace_root, stateDir: context.stateDir,
+      boardId: target.board_id, signal })).rejects.toMatchObject({
+      code: 'TEAM_TASK_PERSISTENCE_UNCONFIRMED', details: { path: expect.stringContaining('pinned-child') },
+    });
+    expect((await lstat(pinnedPath!)).isDirectory()).toBe(true);
   });
 
   it('blocks local opens, runtime calls and view operations while the cached board drains', async () => {

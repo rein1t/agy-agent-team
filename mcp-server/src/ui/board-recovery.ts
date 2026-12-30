@@ -1,6 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, utimesSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, utimesSync } from "node:fs";
 import type { BigIntStats, Stats } from "node:fs";
-import { lstat, open, opendir, realpath, rename, rm, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath, rename, unlink } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { executionDirectory, executionTtlMs, scanExecutionSnapshots } from "../external/execution-registry.js";
 import type { FileHandle } from "node:fs/promises";
@@ -1032,6 +1032,72 @@ async function diskDeletionEvidence(state: CheckedDirectory, board: CheckedDirec
   };
 }
 
+function quarantineChanged(path: string): TeamError {
+  return new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED",
+    "Could not verify the deletion quarantine. No further removal was attempted.", { path });
+}
+
+function assertQuarantineDirectorySync(expected: DirectoryIdentity, current: BigIntStats | undefined): void {
+  if (current === undefined || current.isSymbolicLink() || !current.isDirectory()
+    || current.dev < 0n || current.ino <= 0n || current.dev !== expected.dev || current.ino !== expected.ino
+    || relative(expected.path, realpathSync(expected.path)) !== "") {
+    throw quarantineChanged(expected.path);
+  }
+}
+
+function assertQuarantineChainSync(chain: readonly DirectoryIdentity[]): void {
+  for (const directory of chain) assertQuarantineDirectorySync(directory, statIfPresent(directory.path));
+}
+
+function removeVerifiedDirectorySync(
+  parentChain: readonly DirectoryIdentity[],
+  targetIdentity: DirectoryIdentity,
+  observed: Map<string, DirectoryIdentity | null>,
+): void {
+  const targetPath = targetIdentity.path;
+  const chain = [...parentChain, targetIdentity];
+  assertQuarantineChainSync(chain);
+  for (const name of readdirSync(targetPath)) {
+    const childPath = join(targetPath, name);
+    assertQuarantineChainSync(chain);
+    const child = lstatSync(childPath, { bigint: true });
+    // Keep directory pins (and record completed removals) across retry delays.
+    const previous = observed.get(childPath);
+    if (previous === null) throw quarantineChanged(childPath);
+    if (previous !== undefined || (!child.isSymbolicLink() && child.isDirectory())) {
+      // realpath doesn't expose POSIX mount points; also refuse device crossings.
+      if (child.dev !== targetIdentity.dev) throw quarantineChanged(childPath);
+      const identity = previous ?? { path: childPath, dev: child.dev, ino: child.ino };
+      assertQuarantineDirectorySync(identity, child);
+      observed.set(childPath, identity);
+      removeVerifiedDirectorySync(chain, identity, observed);
+      observed.set(childPath, null);
+      continue;
+    }
+    assertQuarantineChainSync(chain);
+    try {
+      unlinkSync(childPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (process.platform !== "win32" || !child.isSymbolicLink() || (code !== "EPERM" && code !== "EISDIR")) throw error;
+      // Windows may require rmdir for a junction; remove only the link itself.
+      assertQuarantineChainSync(chain);
+      const link = lstatSync(childPath, { bigint: true });
+      if (!link.isSymbolicLink() || link.dev !== child.dev || link.ino !== child.ino) throw quarantineChanged(childPath);
+      try {
+        rmdirSync(childPath);
+      } catch (fallbackError) {
+        // lstat does not distinguish file links from directory links. Keep
+        // the original (possibly transient) unlink error for a file link.
+        if ((fallbackError as NodeJS.ErrnoException | null)?.code === "ENOTDIR") throw error;
+        throw fallbackError;
+      }
+    }
+  }
+  assertQuarantineChainSync(chain);
+  rmdirSync(targetPath);
+}
+
 /** Irreversible removal, only for a validated, archived board with no live evidence. */
 export async function deleteArchivedBoard(options: {
   workspaceRoot: string;
@@ -1060,33 +1126,57 @@ export async function deleteArchivedBoard(options: {
   checkDisk();
   signal.throwIfAborted();
   await beforeRemove?.();
-  const trash = join(state.canonical, `.deleting-${id}-${randomBytes(12).toString("hex")}`);
+  const quarantine = join(state.canonical, `.deleting-${randomBytes(12).toString("hex")}`);
+  const staged = join(quarantine, id);
+  const quarantineChain = [...state.chain];
   // Check named identities and both lock families in the same turn as rename.
-  // This is a portable snapshot check, not a lock on non-cooperating processes.
   signal.throwIfAborted();
   checkDisk();
   try {
-    if (statIfPresent(trash) !== undefined) throw deletionConflict(id, "the quarantine path already exists");
-    renameSync(board.canonical, trash);
+    assertSameDirectorySync(state);
+    mkdirSync(quarantine, { mode: 0o700 });
+    const stat = lstatSync(quarantine, { bigint: true });
+    const identity = { path: quarantine, dev: stat.dev, ino: stat.ino };
+    assertQuarantineDirectorySync(identity, stat);
+    quarantineChain.push(identity);
+    try {
+      assertSameDirectorySync(board);
+      renameSync(board.canonical, staged);
+    } catch (error) {
+      assertQuarantineChainSync(quarantineChain);
+      rmdirSync(quarantine); // Only the verified, empty parent can be rolled back.
+      throw error;
+    }
   } catch (error) {
     if (error instanceof TeamError) throw error;
     throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not move the board into deletion quarantine.", { board_id: id });
   }
   invalidateSummaryDirectory(board.canonical);
-  const identity = board.chain.at(-1)!;
+  const stagedIdentity: DirectoryIdentity = { ...board.chain.at(-1)!, path: staged };
+  const observed = new Map<string, DirectoryIdentity | null>();
+  let stagedRemoved = false;
+  // Node has no portable openat/unlinkat(dirfd); same-privilege tampering is
+  // outside the OS boundary (SEC-002B). Exclusive 0700 quarantine (inherited
+  // ACLs on Windows) plus synchronous identity/realpath checks remove the async
+  // window and avoid blind recursive deletion of replaced or redirected paths.
   for (let attempt = 0; ; attempt++) {
-    const renamed = await inspectDirectoryChain(state.workspace, trash).catch(() => null);
-    const leaf = renamed?.chain.at(-1);
-    if (renamed === null || leaf?.dev !== identity.dev || leaf.ino !== identity.ino || !matchesDirectoryPrefix(state, renamed)) {
-      throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not verify the quarantined board. No further removal was attempted.", { board_id: id });
-    }
     try {
-      // Recursive rm unlinks symbolic links rather than following their targets.
-      await rm(renamed.canonical, { recursive: true });
+      assertQuarantineChainSync(quarantineChain);
+      const stagedStat = statIfPresent(staged);
+      if (!stagedRemoved) {
+        assertQuarantineDirectorySync(stagedIdentity, stagedStat);
+        removeVerifiedDirectorySync(quarantineChain, stagedIdentity, observed);
+        stagedRemoved = true;
+      } else if (stagedStat !== undefined) {
+        throw quarantineChanged(staged);
+      }
+      assertQuarantineChainSync(quarantineChain);
+      rmdirSync(quarantine);
       break;
     } catch (error) {
+      if (error instanceof TeamError) throw error;
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (attempt >= 3 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) {
+      if (process.platform !== "win32" || attempt >= 3 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) {
         throw new TeamError("TEAM_TASK_PERSISTENCE_UNCONFIRMED", "Could not finish removing the quarantined board.", { board_id: id });
       }
       await delay(50 * (attempt + 1));
