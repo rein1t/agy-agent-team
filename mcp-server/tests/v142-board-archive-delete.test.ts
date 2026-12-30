@@ -255,7 +255,7 @@ describe('archived board deletion', () => {
         memberActivity('ext:stale', 'external', 'coding', stale),
         memberActivity('native-completed', 'native', 'completed', at),
         memberActivity('native-error', 'native', 'error', at),
-        memberActivity('ext:blocked', 'external', 'blocked', at),
+        memberActivity('ext:blocked', 'external', 'blocked', stale),
       ],
     }));
     await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
@@ -268,6 +268,10 @@ describe('archived board deletion', () => {
     ['external', 'coding', 0],
     ['native', 'running_cmd', ACTIVITY_STALE_MS],
     ['lead', 'messaging', -60_000],
+    ['lead', 'blocked', 0],
+    ['lead', 'blocked', ACTIVITY_STALE_MS + 1],
+    ['native', 'blocked', 0],
+    ['native', 'blocked', ACTIVITY_STALE_MS + 1],
   ] as const)('blocks %s:%s activity aged %d ms without proof of death', async (kind, state, age) => {
     const { seed } = await fixture();
     const target = await seed('activity-target');
@@ -277,6 +281,24 @@ describe('archived board deletion', () => {
     const member = memberActivity('worker', kind, state, new Date(now - age).toISOString());
     // An older state transition does not outweigh a recent update.
     member.state_at = new Date(now - ACTIVITY_STALE_MS - 1).toISOString();
+    await writeFile(join(target.path, 'activity.json'), JSON.stringify({ board_id: target.board_id, members: [member] }));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') });
+    expect((await lstat(target.path)).isDirectory()).toBe(true);
+  });
+
+  it.each([
+    ['native', 'coding', 'fresh', 0],
+    ['native', 'coding', 'future', 60_000],
+    ['external', 'blocked', 'fresh', 0],
+    ['external', 'blocked', 'future', 60_000],
+  ] as const)('blocks %s:%s activity with a %s state_at despite stale updated_at', async (kind, state, _timing, offset) => {
+    const { seed } = await fixture();
+    const target = await seed('activity-target');
+    await target.archive();
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const member = memberActivity('worker', kind, state, new Date(now - ACTIVITY_STALE_MS - 1).toISOString());
+    member.state_at = new Date(now + offset).toISOString();
     await writeFile(join(target.path, 'activity.json'), JSON.stringify({ board_id: target.board_id, members: [member] }));
     await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') });
     expect((await lstat(target.path)).isDirectory()).toBe(true);
@@ -334,12 +356,12 @@ describe('archived board deletion', () => {
     await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('requires a matching dead execution snapshot to override fresh external activity', async () => {
+  it.each(['coding', 'blocked'] as const)('requires a matching dead execution snapshot to override fresh external:%s activity', async state => {
     const { seed } = await fixture();
     const target = await seed('external-activity-target');
     await target.archive();
     await writeFile(join(target.path, 'activity.json'), JSON.stringify({
-      board_id: target.board_id, members: [memberActivity(externalMemberId, 'external', 'coding', new Date().toISOString())],
+      board_id: target.board_id, members: [memberActivity(externalMemberId, 'external', state, new Date().toISOString())],
     }));
     const activityConflict = { code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') };
     await expect(target.remove()).rejects.toMatchObject(activityConflict);

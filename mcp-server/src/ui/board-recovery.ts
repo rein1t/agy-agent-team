@@ -859,7 +859,7 @@ function isActivityTimestamp(value: unknown): boolean {
   return typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
 }
 
-function isPersistedActivityMember(member: unknown): member is Pick<ActivityMember, "member_id" | "kind" | "state" | "updated_at"> {
+function isPersistedActivityMember(member: unknown): member is Pick<ActivityMember, "member_id" | "kind" | "state" | "state_at" | "updated_at"> {
   return isJsonObject(member)
     && typeof member.member_id === "string" && ACTIVITY_MEMBER_ID_PATTERN.test(member.member_id)
     && typeof member.label === "string" && member.label.length > 0 && member.label.length <= 128
@@ -888,7 +888,7 @@ function activityBlocksCleanup(text: string, boardId: string, strict = false): b
   return false;
 }
 
-/** On an archived board, only recent active activity without proof of death blocks deletion. */
+/** Protects blocked lead/native members and recent work without a verified dead execution. */
 function activityBlocksDeletion(text: string, boardId: string, deadExternalIds: ReadonlySet<string>): boolean {
   let document: unknown;
   try {
@@ -901,8 +901,10 @@ function activityBlocksDeletion(text: string, boardId: string, deadExternalIds: 
   const now = Date.now();
   for (const member of document.members) {
     if (!isPersistedActivityMember(member)) return true;
-    if (!ACTIVE_ACTIVITY_STATES.includes(member.state)) continue;
-    const age = now - Date.parse(member.updated_at);
+    // A lead or native member can wait indefinitely for user approval; blocked does not expire.
+    if (member.state === "blocked" && member.kind !== "external") return true;
+    if (member.state !== "blocked" && !ACTIVE_ACTIVITY_STATES.includes(member.state)) continue;
+    const age = now - Math.max(Date.parse(member.updated_at), Date.parse(member.state_at));
     if (age > ACTIVITY_STALE_MS || (member.kind === "external" && deadExternalIds.has(member.member_id))) continue;
     // Future timestamps are not stale: clock skew alone cannot prove inactivity.
     return true;
