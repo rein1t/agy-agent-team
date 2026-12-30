@@ -2,12 +2,12 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import type { BigIntStats, Stats } from "node:fs";
 import { lstat, open, opendir, realpath, rename, unlink } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { executionDirectory, executionTtlMs, scanExecutionSnapshots } from "../external/execution-registry.js";
+import { classifyExecution, executionDirectory, scanExecutionSnapshots } from "../external/execution-registry.js";
 import type { FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { ACTIVITY_FILE_NAME, isActivityState, MAX_ACTIVITY_BYTES } from "../activity.js";
+import { ACTIVITY_FILE_NAME, ACTIVE_ACTIVITY_STATES, ACTIVITY_STALE_MS, isActivityState, MAX_ACTIVITY_BYTES, type ActivityMember } from "../activity.js";
 import { acquireTaskJournalLock, TASK_JOURNAL_FILE_NAME } from "../journal.js";
 import { TaskProjection } from "../projection.js";
 import { probeRuntimeCapabilities, sameStateDir } from "../runtime-control.js";
@@ -859,6 +859,16 @@ function isActivityTimestamp(value: unknown): boolean {
   return typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
 }
 
+function isPersistedActivityMember(member: unknown): member is Pick<ActivityMember, "member_id" | "kind" | "state" | "updated_at"> {
+  return isJsonObject(member)
+    && typeof member.member_id === "string" && ACTIVITY_MEMBER_ID_PATTERN.test(member.member_id)
+    && typeof member.label === "string" && member.label.length > 0 && member.label.length <= 128
+    && (member.kind === "lead" || member.kind === "native" || member.kind === "external")
+    && (member.role === "lead" || member.role === "worker" || member.role === "reviewer")
+    && isActivityState(member.state) && isActivityTimestamp(member.state_at)
+    && isActivityTimestamp(member.updated_at) && Array.isArray(member.logs);
+}
+
 /** Checks persisted members, not their refreshed or truncated display projection. */
 function activityBlocksCleanup(text: string, boardId: string, strict = false): boolean {
   let document: unknown;
@@ -871,36 +881,58 @@ function activityBlocksCleanup(text: string, boardId: string, strict = false): b
   if (!Object.hasOwn(document, "members")) return strict;
   if (!Array.isArray(document.members)) return true;
   for (const member of document.members) {
-    if (!isJsonObject(member)
-      || typeof member.member_id !== "string" || !ACTIVITY_MEMBER_ID_PATTERN.test(member.member_id)
-      || typeof member.label !== "string" || member.label.length === 0 || member.label.length > 128
-      || (member.kind !== "lead" && member.kind !== "native" && member.kind !== "external")
-      || (member.role !== "lead" && member.role !== "worker" && member.role !== "reviewer")
-      || !isActivityState(member.state) || !isActivityTimestamp(member.state_at)
-      || !isActivityTimestamp(member.updated_at) || !Array.isArray(member.logs)) return true;
+    if (!isPersistedActivityMember(member)) return true;
     // A genuine idle or blocked member has not exited; only terminal states allow cleanup.
     if (member.state !== "completed" && member.state !== "error") return true;
   }
   return false;
 }
 
-/** Protects a finished board unless its activity and peer runtimes allow cleanup. */
-export async function shouldSkipBoardCleanup(options: {
+/** On an archived board, only recent active activity without proof of death blocks deletion. */
+function activityBlocksDeletion(text: string, boardId: string, deadExternalIds: ReadonlySet<string>): boolean {
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    return true;
+  }
+  if (!isJsonObject(document) || document.board_id !== boardId
+    || !Object.hasOwn(document, "members") || !Array.isArray(document.members)) return true;
+  const now = Date.now();
+  for (const member of document.members) {
+    if (!isPersistedActivityMember(member)) return true;
+    if (!ACTIVE_ACTIVITY_STATES.includes(member.state)) continue;
+    const age = now - Date.parse(member.updated_at);
+    if (age > ACTIVITY_STALE_MS || (member.kind === "external" && deadExternalIds.has(member.member_id))) continue;
+    // Future timestamps are not stale: clock skew alone cannot prove inactivity.
+    return true;
+  }
+  return false;
+}
+
+interface PeerRuntimeCleanupOptions {
   workspaceRoot: string;
   stateDir: string;
   boardId: string;
-  boardDir: string;
   home?: string;
   signal: AbortSignal;
   strict?: boolean;
-}): Promise<boolean> {
-  const { workspaceRoot, stateDir, boardId, boardDir, home, signal, strict = false } = options;
+}
+
+/** Protects a finished board unless its activity and peer runtimes allow cleanup. */
+export async function shouldSkipBoardCleanup(options: PeerRuntimeCleanupOptions & { boardDir: string }): Promise<boolean> {
+  const { workspaceRoot, stateDir, boardId, boardDir, strict = false } = options;
   // Keep the directory checks independent of the leaf-file safety checks.
   const directory = await resolveBoardDirectory(workspaceRoot, stateDir, boardId).catch(() => null);
   if (directory === null || relative(directory.canonical, boardDir) !== "") return true;
   const activity = await readBoundedActivityFile(directory, MAX_ACTIVITY_BYTES);
   if (activity === null || (activity !== undefined && activityBlocksCleanup(activity.text, boardId, strict))) return true;
 
+  return peerRuntimeBlocksCleanup(directory, options);
+}
+
+async function peerRuntimeBlocksCleanup(directory: CheckedDirectory, options: PeerRuntimeCleanupOptions): Promise<boolean> {
+  const { workspaceRoot, stateDir, boardId, home, signal, strict = false } = options;
   const live = await probeRuntimeCapabilities({
     workspaceRoot, boardId, stateDir, signal, ...(home === undefined ? {} : { home }),
   });
@@ -961,10 +993,14 @@ function assertUnchangedFile(path: string, before: BigIntStats | undefined, boar
 }
 
 /** The scan distinguishes absent first-run state from an unreadable or invalid snapshot. */
-async function executionDeletionEvidence(board: CheckedDirectory, boardId: string, state: CheckedDirectory): Promise<() => void> {
+async function executionDeletionEvidence(board: CheckedDirectory, boardId: string, state: CheckedDirectory): Promise<{
+  check: () => void;
+  deadExternalIds: Set<string>;
+}> {
+  const deadExternalIds = new Set<string>();
   const path = executionDirectory(board.canonical);
   const directory = await inspectDirectoryChain(board.workspace, path);
-  if (directory === null) return () => assertUnchangedFile(path, undefined, boardId);
+  if (directory === null) return { check: () => assertUnchangedFile(path, undefined, boardId), deadExternalIds };
   if (!matchesDirectoryPrefix(board, directory)) throw deletionConflict(boardId, "the execution directory changed");
   const before = statIfPresent(path);
   if (before === undefined) throw deletionConflict(boardId, "the execution directory changed");
@@ -979,29 +1015,26 @@ async function executionDeletionEvidence(board: CheckedDirectory, boardId: strin
     }
     files.set(file, stat);
   }
+  // The scan also verifies that each snapshot matches its member's hashed filename.
   const scan = await scanExecutionSnapshots(path);
   if (scan.degraded || scan.snapshots.length !== files.size) {
     throw deletionConflict(boardId, "execution snapshots could not be verified");
   }
   for (const snapshot of scan.snapshots) {
-    const heartbeat = Date.parse(snapshot.heartbeat_at);
     if (snapshot.board_id !== boardId || !sameWorkspace(snapshot.workspace_root, board.workspace)
       || !sameWorkspace(snapshot.state_root, state.canonical) || !Number.isFinite(Date.parse(snapshot.started_at))
-      || !Number.isFinite(heartbeat) || Date.now() - heartbeat <= executionTtlMs()
-      || (snapshot.status !== "terminated" && snapshot.status !== "failed")) {
+      || !Number.isFinite(Date.parse(snapshot.heartbeat_at)) || classifyExecution(snapshot) !== "dead") {
       throw deletionConflict(boardId, "execution evidence is active or uncertain");
     }
-    try {
-      process.kill(snapshot.pid, 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === "ESRCH") continue;
-    }
-    throw deletionConflict(boardId, "an execution snapshot may still have a live process");
+    deadExternalIds.add(snapshot.member_id);
   }
-  return () => {
-    assertSameDirectorySync(directory);
-    assertUnchangedFile(path, before, boardId);
-    for (const [file, stat] of files) assertUnchangedFile(file, stat, boardId);
+  return {
+    check: () => {
+      assertSameDirectorySync(directory);
+      assertUnchangedFile(path, before, boardId);
+      for (const [file, stat] of files) assertUnchangedFile(file, stat, boardId);
+    },
+    deadExternalIds,
   };
 }
 
@@ -1016,11 +1049,11 @@ async function diskDeletionEvidence(state: CheckedDirectory, board: CheckedDirec
   if (journal === undefined || await readBoardTaskCounts(board, id, false, signal) === null) {
     throw deletionConflict(id, "the board journal could not be verified");
   }
+  const { check: checkExecutions, deadExternalIds } = await executionDeletionEvidence(board, id, state);
   const activity = await readBoundedActivityFile(board, MAX_ACTIVITY_BYTES);
-  if (activity === null || (activity !== undefined && activityBlocksCleanup(activity.text, id, true))) {
-    throw deletionConflict(id, "member activity is non-terminal or could not be verified");
+  if (activity === null || (activity !== undefined && activityBlocksDeletion(activity.text, id, deadExternalIds))) {
+    throw deletionConflict(id, "member activity is active or could not be verified");
   }
-  const checkExecutions = await executionDeletionEvidence(board, id, state);
   return () => {
     assertSameDirectorySync(state);
     assertSameDirectorySync(board);
@@ -1120,7 +1153,7 @@ export async function deleteArchivedBoard(options: {
   }
   const checkDisk = await diskDeletionEvidence(state, board, id, signal);
   checkDisk();
-  if (await shouldSkipBoardCleanup({ workspaceRoot, stateDir, boardId: id, boardDir: board.canonical, signal, home, strict: true })) {
+  if (await peerRuntimeBlocksCleanup(board, { workspaceRoot, stateDir, boardId: id, signal, home, strict: true })) {
     throw deletionConflict(id, "member inactivity could not be verified");
   }
   checkDisk();

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { lstatSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EXECUTION_SCHEMA, executionDirectory, executionFileName } from '../src/external/execution-registry.js';
+import { ACTIVITY_STALE_MS, type ActivityKind, type ActivityMember, type ActivityState } from '../src/activity.js';
+import { EXECUTION_SCHEMA, executionDirectory, executionFileName, executionTtlMs, isProcessAlive, processInstance, type ExecutionSnapshot } from '../src/external/execution-registry.js';
 import type { BoardState, MemberRecord, WorkspaceLease } from '../src/external/runtime-state.js';
 import * as runtimeControl from '../src/runtime-control.js';
 import { createToolContext } from '../src/tools/context.js';
@@ -86,6 +88,32 @@ async function fixture() {
     };
   }
   return { home, original, other, unknown, server, capabilities, context, run, seed };
+}
+
+const externalMemberId = 'ext:worker';
+
+function memberActivity(member_id: string, kind: ActivityKind, state: ActivityState, updated_at: string): ActivityMember {
+  return { member_id, label: member_id, kind, role: kind === 'lead' ? 'lead' : 'worker', state, state_at: updated_at, updated_at, logs: [] };
+}
+
+function executionSnapshot(
+  target: { board_id: string; workspace_root: string; board: { stateDir: string } },
+  overrides: Partial<ExecutionSnapshot> = {},
+): ExecutionSnapshot {
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  return {
+    schema: EXECUTION_SCHEMA, board_key: 'fixture', board_id: target.board_id, member_id: externalMemberId,
+    workspace_root: target.workspace_root, state_root: target.board.stateDir, instance_id: processInstance().instanceId,
+    pid: process.pid, generation: now, started_at: at, heartbeat_at: at, status: 'terminated', workspace_mode: 'inherit',
+    ...overrides,
+  };
+}
+
+async function writeExecution(boardPath: string, snapshot: ExecutionSnapshot): Promise<void> {
+  const directory = executionDirectory(boardPath);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, executionFileName(snapshot.member_id)), JSON.stringify(snapshot));
 }
 
 describe('archived board deletion', () => {
@@ -208,46 +236,198 @@ describe('archived board deletion', () => {
     },
   );
 
-  it.each(['lead', 'native', 'external', 'damaged', 'missing-roster'] as const)('blocks %s non-terminal or uncertain activity', async kind => {
+  it('deletes an archived board with idle or stale activity and no live runtime evidence', async () => {
     const { seed } = await fixture();
     const target = await seed('activity-target');
     await target.archive();
-    const now = new Date().toISOString();
-    await writeFile(join(target.path, 'activity.json'), kind === 'damaged' ? '{' : kind === 'missing-roster' ? '{}' : JSON.stringify({
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const at = new Date(now).toISOString();
+    const stale = new Date(now - ACTIVITY_STALE_MS - 1).toISOString();
+    await writeFile(join(target.path, 'activity.json'), JSON.stringify({
       board_id: target.board_id,
-      members: [{ member_id: 'worker', label: 'Worker', kind, role: kind === 'lead' ? 'lead' : 'worker',
-        state: 'idle', state_at: now, updated_at: now, logs: [] }],
+      members: [
+        memberActivity('lead', 'lead', 'idle', at),
+        memberActivity('native-idle', 'native', 'idle', at),
+        memberActivity(externalMemberId, 'external', 'idle', at),
+        memberActivity('previous-lead', 'lead', 'thinking', stale),
+        memberActivity('native-stale', 'native', 'reading', stale),
+        memberActivity('ext:stale', 'external', 'coding', stale),
+        memberActivity('native-completed', 'native', 'completed', at),
+        memberActivity('native-error', 'native', 'error', at),
+        memberActivity('ext:blocked', 'external', 'blocked', at),
+      ],
     }));
-    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT' });
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    ['lead', 'thinking', 0],
+    ['native', 'reading', 0],
+    ['external', 'coding', 0],
+    ['native', 'running_cmd', ACTIVITY_STALE_MS],
+    ['lead', 'messaging', -60_000],
+  ] as const)('blocks %s:%s activity aged %d ms without proof of death', async (kind, state, age) => {
+    const { seed } = await fixture();
+    const target = await seed('activity-target');
+    await target.archive();
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const member = memberActivity('worker', kind, state, new Date(now - age).toISOString());
+    // An older state transition does not outweigh a recent update.
+    member.state_at = new Date(now - ACTIVITY_STALE_MS - 1).toISOString();
+    await writeFile(join(target.path, 'activity.json'), JSON.stringify({ board_id: target.board_id, members: [member] }));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') });
     expect((await lstat(target.path)).isDirectory()).toBe(true);
   });
 
-  it.each(['running', 'terminated', 'corrupt', 'unexpected-name'] as const)('blocks %s execution evidence', async status => {
+  it.each(Object.entries({
+    'damaged JSON': '{',
+    'non-object document': '[]',
+    'missing roster': '{"board_id":"activity-target"}',
+    'non-array roster': '{"board_id":"activity-target","members":{}}',
+    'wrong board ID': '{"board_id":"other-board","members":[]}',
+  }))('blocks activity with %s', async (_kind, text) => {
+    const { seed } = await fixture();
+    const target = await seed('activity-target');
+    await target.archive();
+    await writeFile(join(target.path, 'activity.json'), text);
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') });
+  });
+
+  it.each([
+    ['member_id', 'invalid id'], ['label', ''], ['kind', 'unknown'], ['role', 'unknown'],
+    ['state', 'unknown'], ['state_at', 'invalid time'], ['updated_at', 'invalid time'], ['logs', {}],
+  ] as const)('rejects invalid member %s even with a terminated snapshot', async (field, value) => {
+    const { seed } = await fixture();
+    const target = await seed('activity-target');
+    await target.archive();
+    await writeExecution(target.path, executionSnapshot(target));
+    const member = memberActivity(externalMemberId, 'external', 'idle', new Date().toISOString());
+    await writeFile(join(target.path, 'activity.json'), JSON.stringify({
+      board_id: target.board_id, members: [{ ...member, [field]: value }],
+    }));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') });
+  });
+
+  it('deletes after a fresh terminated snapshot from this still-live MCP process', async () => {
+    const { seed } = await fixture();
+    const target = await seed('execution-target');
+    await target.archive();
+    await writeExecution(target.path, executionSnapshot(target));
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('deletes after an ungraceful exit even with a fresh non-terminal snapshot', async () => {
+    const { seed } = await fixture();
+    const target = await seed('execution-target');
+    await target.archive();
+    const child = spawnSync(process.execPath, ['-e', 'process.exit(1)'], { timeout: 5_000, windowsHide: true });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(1);
+    expect(child.pid).toBeGreaterThan(0);
+    expect(isProcessAlive(child.pid)).toBe(false);
+    await writeExecution(target.path, executionSnapshot(target, { instance_id: 'exited-child', pid: child.pid, status: 'blocked' }));
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('requires a matching dead execution snapshot to override fresh external activity', async () => {
+    const { seed } = await fixture();
+    const target = await seed('external-activity-target');
+    await target.archive();
+    await writeFile(join(target.path, 'activity.json'), JSON.stringify({
+      board_id: target.board_id, members: [memberActivity(externalMemberId, 'external', 'coding', new Date().toISOString())],
+    }));
+    const activityConflict = { code: 'TEAM_CONFLICT', message: expect.stringContaining('member activity') };
+    await expect(target.remove()).rejects.toMatchObject(activityConflict);
+    await writeExecution(target.path, executionSnapshot(target, { member_id: 'ext:unrelated' }));
+    await expect(target.remove()).rejects.toMatchObject(activityConflict);
+    await writeExecution(target.path, executionSnapshot(target));
+    await expect(target.remove()).resolves.toMatchObject({ structuredContent: { deleted: true } });
+    await expect(lstat(target.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each((['running', 'idle', 'blocked', 'failed'] as const).flatMap(status =>
+    (['fresh', 'stale', 'future'] as const).map(timing => [status, timing] as const),
+  ))('blocks a live peer with a %s snapshot and %s heartbeat', async (status, timing) => {
+    const { seed } = await fixture();
+    const target = await seed('execution-target');
+    await target.archive();
+    const offset = timing === 'stale' ? -executionTtlMs() - 60_000 : timing === 'future' ? 60_000 : 0;
+    const heartbeat_at = new Date(Date.now() + offset).toISOString();
+    await writeExecution(target.path, executionSnapshot(target, { instance_id: 'live-peer', status, heartbeat_at }));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('execution evidence') });
+  });
+
+  it('blocks an owned non-terminated snapshot regardless of heartbeat age', async () => {
+    const { seed } = await fixture();
+    const target = await seed('execution-target');
+    await target.archive();
+    const heartbeat_at = new Date(Date.now() - executionTtlMs() - 60_000).toISOString();
+    await writeExecution(target.path, executionSnapshot(target, { status: 'running', heartbeat_at }));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('execution evidence') });
+  });
+
+  it.each(['corrupt', 'unexpected-name', 'mismatched-filename', 'locked'] as const)('blocks %s execution evidence', async kind => {
     const { seed } = await fixture();
     const target = await seed('execution-target');
     await target.archive();
     const directory = executionDirectory(target.path);
     await mkdir(directory);
-    const member_id = 'ext:worker';
-    const now = new Date().toISOString();
-    const file = status === 'unexpected-name' ? 'worker.json' : executionFileName(member_id);
-    await writeFile(join(directory, file), status === 'corrupt' ? '{' : JSON.stringify({
-      schema: EXECUTION_SCHEMA, board_key: 'fixture', board_id: target.board_id, member_id,
-      workspace_root: target.workspace_root, state_root: target.board.stateDir, instance_id: 'fixture',
-      pid: process.pid, started_at: now, heartbeat_at: now, generation: Date.now(), status, workspace_mode: 'inherit',
-    }));
-    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT' });
+    const name = kind === 'unexpected-name' ? 'worker.json' : executionFileName(kind === 'mismatched-filename' ? 'ext:other' : externalMemberId);
+    await writeFile(join(directory, name), kind === 'corrupt' ? '{' : JSON.stringify(executionSnapshot(target)));
+    if (kind === 'locked') await mkdir(join(directory, `${name}.lock`));
+    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('execution snapshot') });
   });
 
-  it.each(['ambiguous', 'capability_mismatch', 'capability_unsupported'] as const)('blocks %s cross-process runtime evidence', async reason => {
-    const { seed } = await fixture();
-    const target = await seed('peer-target');
+  it.each(['board_id', 'workspace_root', 'state_root', 'started_at', 'heartbeat_at'] as const)(
+    'rejects terminated execution evidence with invalid %s', async field => {
+      const { other, seed } = await fixture();
+      const target = await seed('execution-target');
+      await target.archive();
+      await writeExecution(target.path, executionSnapshot(target, { [field]: field.endsWith('_root') ? other : 'invalid' }));
+      await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('execution evidence') });
+    },
+  );
+
+  it.each(['ambiguous', 'capability_mismatch', 'capability_unsupported', 'unsupported-in-scope', 'failed-member'] as const)(
+    'blocks %s cross-process runtime evidence', async evidence => {
+      const { seed } = await fixture();
+      const target = await seed('peer-target');
+      await target.archive();
+      const peer = vi.spyOn(runtimeControl, 'probeRuntimeCapabilities');
+      if (evidence === 'failed-member') {
+        peer.mockResolvedValue({ connected: true, available: true, board: {
+          ...target.scope, members: [{ member_id: externalMemberId, status: 'failed' }],
+        } });
+      } else if (evidence === 'unsupported-in-scope') {
+        peer.mockResolvedValue({ connected: true, available: false, reason: 'no_match', candidates: [{
+          instanceId: 'peer', pid: process.pid, port: 1, version: 'fixture', capabilitySupported: false,
+          workspaceRoot: target.workspace_root, stateDir: target.board.stateDir,
+        }] });
+      } else {
+        peer.mockResolvedValue({ connected: true, available: false, reason: evidence });
+      }
+      await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('member inactivity') });
+    },
+  );
+
+  it.each(['activity', 'execution'] as const)('rechecks %s evidence after the beforeRemove callback', async evidence => {
+    const { context, seed } = await fixture();
+    const target = await seed('changed-evidence');
     await target.archive();
-    vi.spyOn(runtimeControl, 'probeRuntimeCapabilities').mockResolvedValue({
-      connected: true, available: false, reason,
-      candidates: [{ instanceId: 'peer', pid: process.pid, port: 1, version: 'fixture', capabilitySupported: false, workspaceRoot: target.workspace_root }],
-    });
-    await expect(target.remove()).rejects.toMatchObject({ code: 'TEAM_CONFLICT' });
+    const activityPath = join(target.path, 'activity.json');
+    await writeFile(activityPath, JSON.stringify({ board_id: target.board_id, members: [] }));
+    await writeExecution(target.path, executionSnapshot(target));
+    const file = evidence === 'activity' ? activityPath : join(executionDirectory(target.path), executionFileName(externalMemberId));
+    await expect(deleteArchivedBoard({ workspaceRoot: target.workspace_root, stateDir: context.stateDir,
+      boardId: target.board_id, signal, beforeRemove: () => writeFile(file, '{') }))
+      .rejects.toMatchObject({ code: 'TEAM_CONFLICT', message: expect.stringContaining('evidence changed') });
+    expect(await readFile(file, 'utf8')).toBe('{');
+    expect(await quarantineEntries(target.board.stateDir)).toEqual([]);
   });
 
   it.each(['file', 'directory', 'redirected-path'] as const)('blocks a verify lease %s', async kind => {
