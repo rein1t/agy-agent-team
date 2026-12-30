@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import lockfile from "proper-lockfile";
 
 import { DEFAULT_VERIFY_TIMEOUT_SECONDS } from "../types.js";
 import { runVerifyCommand, type VerifyCommandOptions, type VerifyCommandOutcome } from "./verify-gate.js";
@@ -15,7 +17,7 @@ import { runVerifyCommand, type VerifyCommandOptions, type VerifyCommandOutcome 
  * itself the unit of single-flight:
  *
  * - in-process callers share one command per lease key with independent cancellation;
- * - cross-process callers coordinate with an exclusive lock file next to the
+ * - cross-process callers coordinate with an exclusive lock directory next to the
  *   board state;
  * - a non-aborted outcome is cached per lease key, so a caller that loses the
  *   CAS race re-uses that result instead of re-running the command;
@@ -118,7 +120,6 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     function onAbort(): void {
       clearTimeout(timer);
       resolve();
@@ -188,27 +189,62 @@ async function pruneCachedOutcomes(dir: string): Promise<void> {
   }
 }
 
-async function lockIsStale(lockPath: string, waitMs: number): Promise<boolean> {
-  try {
-    const info = await stat(lockPath);
-    return Date.now() - info.mtimeMs > waitMs;
-  } catch {
-    return false;
-  }
+async function lockEntry(lockPath: string) {
+  return lstat(lockPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
 }
 
-async function acquireLock(lockPath: string): Promise<boolean> {
+async function acquireLock(
+  targetPath: string,
+  lockPath: string,
+  staleMs: number,
+  onCompromised: () => void,
+  depth = 0,
+): Promise<(() => Promise<void>) | null> {
+  const lockTarget = depth === 0 ? targetPath : `${targetPath}.reap-${depth}`;
+  const lockfilePath = depth === 0 ? lockPath : `${lockPath}.reap-${depth}`;
+  const stale = Math.max(staleMs, 5_000);
+  const isStale = (entry: Stats): boolean => {
+    if (!entry.isFile() && !entry.isDirectory()) throw new Error("Invalid verify lease lock entry.");
+    return Date.now() - entry.mtime.getTime() > (entry.isFile() ? staleMs : stale);
+  };
+  const entry = await lockEntry(lockfilePath);
+  let releaseReaper: (() => Promise<void>) | null = null;
+  if (entry !== undefined) {
+    if (!isStale(entry)) return null;
+    // proper-lockfile's stale stat and rmdir are separate operations. Serialize
+    // stale recovery so a second reaper cannot rmdir the first one's new lock.
+    // An abandoned reaper lock is itself recovered under the next slot.
+    releaseReaper = await acquireLock(targetPath, lockPath, staleMs, onCompromised, depth + 1);
+    if (releaseReaper === null) return null;
+  }
   try {
-    const handle = await open(lockPath, "wx");
-    try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }), "utf8");
-    } finally {
-      await handle.close();
+    if (releaseReaper !== null) {
+      const current = await lockEntry(lockfilePath);
+      if (current !== undefined && !isStale(current)) return null;
+      // v1.4.1 used a regular file, which proper-lockfile cannot rmdir.
+      if (current?.isFile()) {
+        try {
+          await unlink(lockfilePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
     }
-    return true;
+    return await lockfile.lock(lockTarget, {
+      lockfilePath,
+      realpath: false,
+      stale,
+      retries: 0,
+      onCompromised,
+    });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    if ((error as NodeJS.ErrnoException).code === "ELOCKED") return null;
     throw error;
+  } finally {
+    await releaseReaper?.().catch(() => undefined);
   }
 }
 
@@ -225,33 +261,33 @@ async function runLeasedVerify(
 ): Promise<VerifyCommandOutcome> {
   const { signal } = options;
   await mkdir(target.dir, { recursive: true });
-  const waitMs = maxWaitMs(options);
+  const staleMs = maxWaitMs(options);
   const baseline = { workspaceRoot: options.workspaceRoot, revision };
+  const compromised = new AbortController();
+  const verifySignal = AbortSignal.any([signal, compromised.signal]);
+  let release: (() => Promise<void>) | null;
   for (;;) {
     if (signal.aborted) return abortedOutcome();
     const cached = await readCachedOutcome(target.resultPath, baseline);
     if (cached !== null) return cached;
     if (signal.aborted) return abortedOutcome();
-    const acquired = await acquireLock(target.lockPath);
-    if (acquired) break;
-    if (signal.aborted) return abortedOutcome();
-    if (await lockIsStale(target.lockPath, waitMs) && !signal.aborted) {
-      await unlink(target.lockPath).catch(() => undefined);
-      continue;
-    }
+    // proper-lockfile tracks ownership by target, not lockfilePath. Use a
+    // distinct target per lease even when all locks share one board directory.
+    release = await acquireLock(target.resultPath, target.lockPath, staleMs, () => compromised.abort());
+    if (release !== null) break;
     await sleep(LOCK_POLL_MS, signal);
   }
   try {
     const raced = await readCachedOutcome(target.resultPath, baseline);
     if (raced !== null) return raced;
-    const outcome = await runVerifyCommand(options);
-    if (!outcome.aborted && !signal.aborted) {
+    const outcome = await runVerifyCommand({ ...options, signal: verifySignal });
+    if (!outcome.aborted && !verifySignal.aborted) {
       await writeCachedOutcome(target.resultPath, outcome, baseline);
       await pruneCachedOutcomes(target.dir);
     }
     return outcome;
   } finally {
-    await unlink(target.lockPath).catch(() => undefined);
+    await release().catch(() => undefined);
   }
 }
 

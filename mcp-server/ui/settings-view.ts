@@ -1,6 +1,6 @@
 import type { ApprovalState } from "./view-context.js";
 import { localizeText, t, type I18nKey } from "./i18n/index.js";
-import { type ViewContext, type SettingsTab, type ConnectionScope, type ConnectionTab, store, CREW_COMPACT_KEY } from "./view-context.js";
+import { type ViewContext, type SettingsTab, type ConnectionScope, type ConnectionTab, store, CREW_COMPACT_KEY, reportBoardOperationError } from "./view-context.js";
 import { bindSettingsCopy, createModelSettingsPanel, refreshSettingsCopy, settingsDescriptorText, type SettingsCopy } from "./model-settings.js";
 import { createWebSettingsPanel } from "./web-settings.js";
 import { readConnectionDiagnosticError } from "./connection-diagnostic.js";
@@ -27,11 +27,12 @@ export function createSettingsView(ctx: ViewContext, actions: {
   setSurface(surface: "main" | "settings"): void;
   renderTopology(): void;
   recoverBoard(token?: string): Promise<void>;
+  recoverStaleBoard(): void;
   runPoll(): Promise<void>;
   cleanupFinishedBoards(): Promise<void>;
 }) {
   const { state, elements, callServerTool, showToast } = ctx;
-  const { restartAvatarRequest, setBoardMenu, setWorkspaceMenu, setSurface, renderTopology, recoverBoard, runPoll, cleanupFinishedBoards } = actions;
+  const { restartAvatarRequest, setBoardMenu, setWorkspaceMenu, setSurface, renderTopology, recoverBoard, recoverStaleBoard, runPoll, cleanupFinishedBoards } = actions;
 
   let pendingConnectionNav: { navigate: () => void; returnFocus: HTMLElement | null } | undefined;
   const connectionStateChanged = () => queueMicrotask(updateConnectionLocks);
@@ -772,7 +773,7 @@ export function createSettingsView(ctx: ViewContext, actions: {
       const result = await callServerTool("team_ui_board_archive", { view_token: token, archived: nextArchived });
       if (!isCurrent()) return;
       if (result.isError) {
-        showToast(t("settings.maintenance.archiveFailed"), "error");
+        reportBoardOperationError(ctx, recoverStaleBoard, "settings.maintenance.archiveFailed", result);
       } else {
         const msg = nextArchived ? t("settings.maintenance.archived") : t("settings.maintenance.unarchived");
         setText(elements.boardMaintenanceNote, msg);
@@ -782,7 +783,7 @@ export function createSettingsView(ctx: ViewContext, actions: {
       }
     } catch {
       if (!isCurrent()) return;
-      showToast(t("settings.maintenance.archiveFailed"), "error");
+      reportBoardOperationError(ctx, recoverStaleBoard, "settings.maintenance.archiveFailed");
     }
   }
 

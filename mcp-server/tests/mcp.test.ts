@@ -40,7 +40,7 @@ const uiToolNames = [
   'team_ui_plan_decide', 'team_ui_task_review',
   'team_ui_sidecar_enable', 'team_ui_task_diff',
   'team_ui_task_reassign_retry', 'team_ui_member_switch_model',
-  'team_ui_board_archive', 'team_ui_boards_cleanup',
+  'team_ui_board_archive', 'team_ui_board_delete', 'team_ui_boards_cleanup',
   'team_ui_runtime_policy_get', 'team_ui_runtime_policy_save',
   'team_ui_preferences_get', 'team_ui_preferences_save',
   'team_ui_doctor', 'team_ui_doctor_fix',
@@ -300,8 +300,8 @@ describe('Antigravity stdio MCP task board', () => {
     const config = JSON.parse(await readFile(new URL('../../mcp_config.json', import.meta.url), 'utf8'));
     expect(tools.map(({ name }) => name).sort()).toEqual(Object.keys(config.mcpServers['task-board'].tools).sort());
     expect(tools.map(({ name }) => name).sort()).toEqual([...externalToolNames, ...toolNames, ...managementToolNames, ...uiToolNames].sort());
-    expect(tools).toHaveLength(61);
-    expect(tools.filter((tool) => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.join(',') === 'app')).toHaveLength(45);
+    expect(tools).toHaveLength(62);
+    expect(tools.filter((tool) => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.join(',') === 'app')).toHaveLength(46);
     expect(tools.find((tool) => tool.name === 'team_plan_decide')?.inputSchema.properties).not.toHaveProperty('confirmed_by_user');
     for (const name of ['team_ui_plan_decide', 'team_ui_task_review']) {
       const tool = tools.find((candidate) => candidate.name === name);
@@ -321,7 +321,7 @@ describe('Antigravity stdio MCP task board', () => {
         'team_ui_plan_decide', 'team_ui_task_review', 'team_ui_board_summary',
         'team_ui_sidecar_enable', 'team_ui_task_diff',
         'team_ui_task_reassign_retry', 'team_ui_member_switch_model',
-        'team_ui_board_archive', 'team_ui_boards_cleanup',
+        'team_ui_board_archive', 'team_ui_board_delete', 'team_ui_boards_cleanup',
         'team_ui_runtime_policy_get', 'team_ui_runtime_policy_save',
         'team_ui_preferences_get', 'team_ui_preferences_save',
         'team_ui_doctor', 'team_ui_doctor_fix',
@@ -1294,7 +1294,7 @@ describe('Antigravity stdio MCP task board', () => {
     }
     const selected = await reopened.callTool({ name: 'team_ui_select_board', arguments: { ...second, view_token: token } });
     expect(selected.isError).not.toBe(true);
-    expect(selected.structuredContent).toMatchObject(second);
+    expect(selected.structuredContent).toMatchObject({ ...second, active_workspace_root: second.workspace_root });
     expect(expectAppTextOnly(selected)).toHaveProperty('boards.length', 2);
     const selectedToken = selected._meta?.view_token;
     expect(selectedToken).toEqual(expect.any(String));

@@ -224,6 +224,17 @@ describe("OpenCode CLI stream", () => {
     expect(onSessionId).not.toHaveBeenCalled();
   });
 
+  it("kills the child when individually valid text deltas exceed the reply cap", async () => {
+    const chunk = step("text", { text: "x".repeat(64 * 1024) });
+    const { env, invocation } = fixture({ events: [...Array.from({ length: 17 }, () => chunk), stop],
+      body: "setInterval(() => {}, 1000);" });
+    const onSessionId = vi.fn();
+    const result = await run({ cwd: root, env, name: "agent", readOnly: true, onSessionId }, { signal: AbortSignal.timeout(5000) });
+    expect(result).toMatchObject({ stopReason: "error", content: [], errorMessage: /invalid event stream/u });
+    expect(onSessionId).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(() => process.kill(invocation().pid, 0)).toThrow());
+  });
+
   it("redacts both JSONL failures and stderr diagnostics", async () => {
     const { env } = fixture({ events: [step("error", { error: { message: "Authorization: Bearer stdout-token-private" } })],
       stderr: "Authorization: Bearer stderr-token-private", body: "process.exitCode = 1;" });

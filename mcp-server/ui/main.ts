@@ -58,10 +58,10 @@ const {
 const { renderActivity, setActivityOpen } = createActivityView(ctx, { focusTask, focusMember });
 const { renderAttentionBanner, renderStatus, updateHeader, setStatsPopoverOpen, setBoardMenu, renderBoardMenu, setWorkspaceMenu, cleanupFinishedBoards } = createChromeView(ctx, {
   openDrawer, closeDrawer, focusMember, focusTask, connectionLocked: () => settings.connectionLocked(),
-  requestBoardSelection, requestWorkspaceSelection, refreshBoardsForAutoFollow, recoverBoard, runPoll,
+  requestBoardSelection, requestWorkspaceSelection, refreshBoardsForAutoFollow, recoverBoard, recoverStaleBoard, runPoll,
 });
 const settings = createSettingsView(ctx, {
-  restartAvatarRequest, setBoardMenu, setWorkspaceMenu, setSurface, renderTopology, recoverBoard, runPoll, cleanupFinishedBoards,
+  restartAvatarRequest, setBoardMenu, setWorkspaceMenu, setSurface, renderTopology, recoverBoard, recoverStaleBoard, runPoll, cleanupFinishedBoards,
 });
 const {
   setHostContext, showSettings, updateSettingsPanels, updateAvatarSettings, connectionShown,
@@ -239,14 +239,14 @@ function pollDelay(): number {
 }
 
 function activatePolling(): void {
+  const previousDelay = pollDelay();
   snapshotPolling.activate();
-  if (pollInFlight && pollAbort && !pollAbort.signal.aborted) {
-    // Fence a request that started before the interaction. Its late result
-    // cannot install an obsolete timer or view.
-    pollGeneration += 1;
-    pollAbort?.abort();
-  }
   const delay = pollDelay();
+  if (delay < previousDelay && pollInFlight && pollAbort && !pollAbort.signal.aborted) {
+    // Fence a request that started before the cadence was accelerated.
+    pollGeneration += 1;
+    pollAbort.abort();
+  }
   if (pollTimer !== null && pollDueAt > Date.now() + delay) clearPollTimer();
   schedulePoll(delay);
 }
@@ -322,9 +322,7 @@ async function runPoll(): Promise<void> {
     if (generation !== pollGeneration || token !== state.token) return;
     if (document.hidden || controller.signal.aborted) return;
     if (error instanceof Error && error.message === TOKEN_EXPIRED_MESSAGE) {
-      stopPolling();
-      clearSessionState();
-      void recoverBoard();
+      recoverStaleBoard();
       return;
     }
     snapshotPolling.failure();
@@ -719,6 +717,15 @@ async function refreshBoardsForAutoFollow(allowSelection = true): Promise<void> 
       showToast(t("chrome.follow.switched", { boardId: candidate.board_id }), "info");
     }
   } catch { /* Best-effort background board check. */ }
+}
+
+function recoverStaleBoard(): void {
+  clearSessionState();
+  state.statusKind = "loading";
+  state.statusMessage = null;
+  renderStatus();
+  updateHeader();
+  void recoverBoard();
 }
 
 async function recoverBoard(boundToken?: string): Promise<void> {
@@ -1188,6 +1195,8 @@ function onDocumentKeydown(event: KeyboardEvent): void {
 }
 
 async function boot(): Promise<void> {
+  const docListeners = new AbortController();
+  const docSignal = docListeners.signal;
   elements.viewMember.classList.add("morph-inner");
   elements.memberShell.append(elements.viewMember);
   const disposeSplitter = bindSplitter();
@@ -1205,7 +1214,7 @@ async function boot(): Promise<void> {
   }
   document.addEventListener("pointerdown", (event) => {
     document.documentElement.dataset.navigation = "pointer";
-    if (!(event.target instanceof Node)) return;
+    if (!(event.target instanceof Node) || elements.boardDelete?.open) return;
     if (elements.boardSwitcher.dataset.open === "true"
       && !elements.boardSwitcher.contains(event.target)
       && !elements.boardMenu.contains(event.target)) setBoardMenu(false);
@@ -1216,7 +1225,7 @@ async function boot(): Promise<void> {
       && !elements.statsTrigger.contains(event.target)
       && !elements.statsPopover.contains(event.target)) setStatsPopoverOpen(false);
     if (state.activityOpen && !elements.activity.contains(event.target)) setActivityOpen(false);
-  });
+  }, { signal: docSignal });
   elements.topologyCompactBtn.addEventListener("click", () => {
     const next = !state.crewCompact;
     state.crewCompact = next;
@@ -1228,14 +1237,14 @@ async function boot(): Promise<void> {
     if (state.surface === "member") syncMemberWorktree();
     else if (state.drawerOpen && state.selectedTaskId) drawer.syncTaskWorktree();
   };
-  document.addEventListener(MANUAL_WORKTREE_EVENT, syncManualControls);
-  document.addEventListener("keydown", () => { document.documentElement.dataset.navigation = "keyboard"; }, true);
-  document.addEventListener("keydown", onDocumentKeydown);
-  for (const event of ["pointerdown", "keydown", "change"]) document.addEventListener(event, activatePolling, true);
+  document.addEventListener(MANUAL_WORKTREE_EVENT, syncManualControls, { signal: docSignal });
+  document.addEventListener("keydown", () => { document.documentElement.dataset.navigation = "keyboard"; }, { capture: true, signal: docSignal });
+  document.addEventListener("keydown", onDocumentKeydown, { signal: docSignal });
+  for (const event of ["pointerdown", "keydown", "change"]) document.addEventListener(event, activatePolling, { capture: true, signal: docSignal });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopLiveSync();
     else if (state.token && !state.destroyed) { startLiveSync(); void runPoll(); }
-  });
+  }, { signal: docSignal });
   const observer = new ResizeObserver(updateWidth);
   observer.observe(elements.app);
   updateWidth();
@@ -1244,10 +1253,10 @@ async function boot(): Promise<void> {
   const teardownAll = () => {
     if (state.destroyed) return;
     state.destroyed = true;
+    docListeners.abort();
+    if (elements.boardDelete?.open) elements.boardDelete.close();
     stopLocaleRefresh();
     drawer.dispose();
-    document.removeEventListener(MANUAL_WORKTREE_EVENT, syncManualControls);
-    for (const event of ["pointerdown", "keydown", "change"]) document.removeEventListener(event, activatePolling, true);
     resetSharedTransition();
     disposeSettings();
     cancelBootstrap();

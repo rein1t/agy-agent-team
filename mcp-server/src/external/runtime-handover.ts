@@ -94,6 +94,18 @@ export class RuntimeHandover {
     return [...paths];
   }
 
+  /** Includes both pending retries and leases in transit to the replacement member. */
+  hasRetainedLease(state: BoardState): boolean {
+    const prefix = state.key + "\u0000";
+    for (const [key, reservation] of this.pendingHandovers) {
+      if (key.startsWith(prefix) && reservation.lease !== null) return true;
+    }
+    for (const key of this.handoverLeases.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   /** Takes the transient adoption handle; workspace setup retains its own lease reference. */
   takeHandoverLease(state: BoardState, memberId: string): WorkspaceLease | null {
     const key = handoverMemberKey(state, memberId);

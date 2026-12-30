@@ -5,7 +5,7 @@ import { resolveAvatar, type LoadedAvatarPages, type ResolvedAvatar } from "./av
 import { type TranscriptTab } from "./transcript.js";
 import { type LiquidGlassEngine, type UiSurfaceStyle } from "./liquid-glass.js";
 import { resolveCrewCompact, type ActivityFilterMode } from "./attention.js";
-import { type ApprovalState as SnapshotApprovalState, type BoardSummary, type UiSnapshotView, type WorkspaceOption } from "./snapshot-reader.js";
+import { payloadOf, readRecord, readString, type ApprovalState as SnapshotApprovalState, type BoardSummary, type UiSnapshotView, type WorkspaceOption } from "./snapshot-reader.js";
 import { PLUGIN_VERSION, type UiNode, type UiTask } from "../src/ui/contract.js";
 import { must, clamp, actionButton } from "./view-utils.js";
 import { readManualWorktreePreference } from "./worktree-preference.js";
@@ -211,6 +211,7 @@ export function createViewContext() {
     boardTrigger: must<HTMLButtonElement>(document, "#board-trigger"),
     boardLabel: must(document, "#board-trigger-label"),
     boardMenu: must(document, "#board-menu"),
+    boardDelete: document.getElementById?.("board-delete") as HTMLDialogElement | null | undefined,
     workspaceSwitcher: must(document, "#workspace-switcher"),
     workspaceTrigger: must<HTMLButtonElement>(document, "#workspace-trigger"),
     workspaceLabel: must(document, "#workspace-trigger-label"),
@@ -396,3 +397,25 @@ export function createViewContext() {
 }
 
 export type ViewContext = ReturnType<typeof createViewContext>;
+
+export function reportBoardOperationError(
+  { showToast }: ViewContext, recoverStaleBoard: () => void, failure: I18nKey, result?: unknown,
+): void {
+  const error = readRecord(payloadOf(result)?.error);
+  const code = readString(error?.code);
+  const message = readString(error?.message);
+  if (code === "TEAM_UI_VIEW_EXPIRED") {
+    showToast(t("chrome.board.sessionExpired"), "info");
+    recoverStaleBoard();
+    return;
+  }
+  // Map diagnostics to safe, localized guidance instead of displaying server paths or exception text.
+  const detail = code === "TEAM_CONFLICT"
+    ? message.includes("archive marker") ? "chrome.board.archiveRequired" : "chrome.board.mutationConflict"
+    : code === "TEAM_INVALID_ARGUMENT" ? "chrome.board.mutationInvalid"
+    : code === "TEAM_TASK_PERSISTENCE_UNCONFIRMED" ? "chrome.board.mutationUnconfirmed"
+    : code === "TEAM_UNAUTHORIZED" ? "chrome.board.mutationUnauthorized"
+    : "chrome.board.mutationUnavailable";
+  const diagnostic = /^TEAM_[A-Z0-9_]{1,64}$/u.test(code) ? ` (${code})` : "";
+  showToast(`${t(failure)} ${t(detail)}${diagnostic}`, "error");
+}

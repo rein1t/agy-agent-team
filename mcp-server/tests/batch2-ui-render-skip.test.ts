@@ -437,7 +437,7 @@ function loadMain<A>(names: string[], exports: string[], context: object): A {
 
 function liveSync() {
   const state = { token: "view", workspaceRoot: "/project", boardId: "test-board", snapshot: null as object | null, statusKind: "none" };
-  const doc = { hidden: false };
+  const doc = Object.assign(new EventTarget(), { hidden: false });
   const fetchSnapshot = vi.fn<(_token: string, _signal: AbortSignal, _since?: string) => Promise<SnapshotPollReply>>(async () => ({}));
   const exports = ["startLiveSync", "stopLiveSync", "runPoll", "activatePolling"];
   const applySnapshot = vi.fn((snapshot: object) => { state.snapshot = snapshot; });
@@ -449,6 +449,56 @@ function liveSync() {
     fetchSnapshot, applySnapshot, showSyncError: vi.fn(), showToast: vi.fn(), t, renderDrawer: vi.fn() });
   return { api, state, doc, fetchSnapshot, applySnapshot };
 }
+
+it("removes every boot-owned document listener on host teardown", async () => {
+  const documentElement = { dataset: { navigation: "" } };
+  const doc = Object.assign(new EventTarget(), { documentElement, hidden: true });
+  const registrations = vi.spyOn(doc, "addEventListener");
+  const noop = () => {};
+  const app = { connect: async () => {}, getHostContext: noop, onteardown: async (): Promise<object> => ({}) };
+  const context = {
+    app, state: { token: "view-a", surface: "member", destroyed: false }, document: doc, AbortController,
+    Node: class {}, ResizeObserver: class { observe() {} disconnect() {} }, HostPostMessageTransport: class {}, window: {}, performance,
+    MANUAL_WORKTREE_EVENT: "manual-worktree",
+    elements: { viewMember: { classList: { add: noop } }, memberShell: { append: noop }, viewModeButtons: [], topologyCompactBtn: new EventTarget() },
+    bindSplitter: () => noop, renderLayout: noop, renderTopology: noop, renderBoard: noop, renderActivity: noop, renderStatus: noop,
+    updateHeader: noop, updateHostContext: noop, onLocaleChange: () => noop, refreshLocale: noop, bindDisplayLanguage: noop,
+    updateWidth: noop, calibrateSurfaceStyle: noop, resetSharedTransition: noop, disposeSettings: noop, cancelBootstrap: noop,
+    closeMember: noop, invalidateAvatarRequest: noop, handleToolResult: noop,
+    drawer: { dispose: noop }, taskBoardView: { dispose: noop }, topology: { dispose: noop },
+    activatePolling: vi.fn(), onDocumentKeydown: vi.fn(), syncMemberWorktree: vi.fn(), stopLiveSync: vi.fn(),
+  };
+  await loadMain<{ boot(): Promise<void> }>(["boot"], ["boot"], context).boot();
+  const expected = [
+    ["pointerdown", false], ["manual-worktree", false], ["keydown", true], ["keydown", false],
+    ["pointerdown", true], ["keydown", true], ["change", true], ["visibilitychange", false],
+  ];
+  const options = registrations.mock.calls.map(([, , options]) => typeof options === "object" ? options : undefined);
+  const signal = options[0]?.signal;
+  expect(signal).toBeInstanceOf(AbortSignal);
+  expect(options.every(option => option?.signal === signal)).toBe(true);
+  expect(registrations.mock.calls.map(([name], i) => [name, options[i]?.capture ?? false])).toEqual(expected);
+  const dispatch = (name: string) => doc.dispatchEvent(new Event(name));
+  dispatch("pointerdown");
+  expect(documentElement.dataset.navigation).toBe("pointer");
+  dispatch("keydown");
+  expect(documentElement.dataset.navigation).toBe("keyboard");
+  for (const name of ["manual-worktree", "change", "visibilitychange"]) dispatch(name);
+  expect(context.activatePolling).toHaveBeenCalledTimes(3);
+  expect(context.onDocumentKeydown).toHaveBeenCalledOnce();
+  expect(context.syncMemberWorktree).toHaveBeenCalledOnce();
+  expect(context.stopLiveSync).toHaveBeenCalledOnce();
+
+  await app.onteardown();
+  expect(signal?.aborted).toBe(true);
+  documentElement.dataset.navigation = "untouched";
+  for (const [name] of expected) dispatch(String(name));
+  expect(documentElement.dataset.navigation).toBe("untouched");
+  expect(context.activatePolling).toHaveBeenCalledTimes(3);
+  expect(context.onDocumentKeydown).toHaveBeenCalledOnce();
+  expect(context.syncMemberWorktree).toHaveBeenCalledOnce();
+  expect(context.stopLiveSync).toHaveBeenCalledTimes(2); // The teardown itself stops sync once.
+});
 
 describe("main live sync and snapshot fan-out", () => {
   it("suspends polling while hidden and retains MCP failure backoff", async () => {
@@ -544,6 +594,30 @@ describe("main live sync and snapshot fan-out", () => {
     expect(f.fetchSnapshot).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(f.fetchSnapshot.mock.lastCall?.[2]).toBe("v2");
+    f.api.stopLiveSync();
+  });
+
+  it("lets an active 800ms snapshot finish across repeated keydowns", async () => {
+    vi.useFakeTimers();
+    const f = liveSync();
+    let finish!: (result: SnapshotPollReply) => void;
+    f.fetchSnapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    f.doc.addEventListener("keydown", f.api.activatePolling);
+    f.api.startLiveSync();
+    await vi.advanceTimersByTimeAsync(UI_REFRESH_MS);
+    const signal = f.fetchSnapshot.mock.lastCall![1];
+    for (let i = 0; i < 5; i++) {
+      f.doc.dispatchEvent(new Event("keydown"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(signal.aborted).toBe(false);
+    }
+    expect(f.fetchSnapshot).toHaveBeenCalledOnce();
+    const reply = { version: "v1", nextRefreshMs: 5_000 };
+    finish(reply);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.applySnapshot).toHaveBeenCalledWith(reply, true);
+    await vi.advanceTimersByTimeAsync(UI_REFRESH_MS);
+    expect(f.fetchSnapshot.mock.lastCall?.[2]).toBe("v1");
     f.api.stopLiveSync();
   });
 

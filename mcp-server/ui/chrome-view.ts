@@ -1,5 +1,5 @@
 import { getLocale, t } from "./i18n/index.js";
-import { persistDismissedAttentionKeys, type ViewContext } from "./view-context.js";
+import { persistDismissedAttentionKeys, reportBoardOperationError, type ViewContext } from "./view-context.js";
 import { canSendHostMessage } from "./host-transport.js";
 import { togglePopover } from "./interaction-motion.js";
 import { animateSection } from "./shared-transition.js";
@@ -11,6 +11,15 @@ import { actionButton, cacheMetrics, clamp, compactTokens, copyText, effectiveCo
 type SummaryFormat = "handover" | "pr";
 const MEMBER_PREVIEW_COUNT = 6;
 
+function matchesBoardIdentity(option: BoardSummary, boardId: string, workspaceRoot: string): boolean {
+  const windowsPath = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+  if (windowsPath.test(option.workspace_root) && windowsPath.test(workspaceRoot)) {
+    return option.board_id.toLowerCase() === boardId.toLowerCase()
+      && option.workspace_root.toLowerCase() === workspaceRoot.toLowerCase();
+  }
+  return option.board_id === boardId && option.workspace_root === workspaceRoot;
+}
+
 export function createChromeView(ctx: ViewContext, actions: {
   openDrawer(mode: "plan"): void;
   closeDrawer(): void;
@@ -21,10 +30,16 @@ export function createChromeView(ctx: ViewContext, actions: {
   requestWorkspaceSelection(workspaceRoot: string): void;
   refreshBoardsForAutoFollow(allowSelection?: boolean): Promise<void>;
   recoverBoard(token?: string): Promise<void>;
+  recoverStaleBoard(): void;
   runPoll(): Promise<void>;
 }) {
   const { state, elements, app, sendHostMessage, callServerTool, showToast } = ctx;
-  const { openDrawer, closeDrawer, focusMember, focusTask, connectionLocked, requestBoardSelection, requestWorkspaceSelection, refreshBoardsForAutoFollow, recoverBoard, runPoll } = actions;
+  const { openDrawer, closeDrawer, focusMember, focusTask, connectionLocked, requestBoardSelection, requestWorkspaceSelection, refreshBoardsForAutoFollow, recoverBoard, recoverStaleBoard, runPoll } = actions;
+
+  // A subset of chrome may be mounted without a native delete dialog.
+  const deleteDialog = typeof elements.boardDelete?.showModal === "function" ? elements.boardDelete : null;
+  const deleteCancel = deleteDialog?.querySelector<HTMLButtonElement>("#board-delete-cancel");
+  const deleteConfirm = deleteDialog?.querySelector<HTMLButtonElement>("#board-delete-confirm");
 
   // Some hosts/tests mount just the original chrome, without the export controls.
   const summaryTrigger = document.getElementById?.("summary-trigger") as HTMLButtonElement | null | undefined;
@@ -629,29 +644,30 @@ export function createChromeView(ctx: ViewContext, actions: {
         button.append(name, meta, shortRoot);
         card.append(button);
         item.append(card);
-        if (!option.archived) {
-          const archiveIconBtn = el("button", "board-option-archive");
-          archiveIconBtn.type = "button";
-          archiveIconBtn.title = t("chrome.board.archiveNamed", { boardId: option.board_id });
-          archiveIconBtn.setAttribute("aria-label", t("chrome.board.archiveNamed", { boardId: option.board_id }));
+        const canDelete = state.includeArchived && option.archived === true && deleteConfirm && deleteCancel;
+        if (!option.archived || canDelete) {
+          const deleting = option.archived === true;
+          const icon = actionButton("", () => {
+            if (deleting) openBoardDelete(option, icon);
+            else void archiveBoardWithUndo(option);
+          }, deleting ? "board-option-delete" : "board-option-archive");
+          icon.title = t(deleting ? "chrome.board.deleteNamed" : "chrome.board.archiveNamed", { boardId: option.board_id });
+          icon.setAttribute("aria-label", icon.title);
           const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           svg.setAttribute("viewBox", "0 0 16 16");
           svg.setAttribute("aria-hidden", "true");
           const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-          path.setAttribute("d", "M2.5 3.5h11v2.5h-11zm1 2.5h9v6.5a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1zm3 2.5h3");
+          path.setAttribute("d", deleting ? "M2.5 4.5h11m-8 0v-2h5v2m-7 0 1 9h7l1-9m-6 3v3m3-3v3"
+            : "M2.5 3.5h11v2.5h-11zm1 2.5h9v6.5a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1zm3 2.5h3");
           path.setAttribute("fill", "none");
           path.setAttribute("stroke", "currentColor");
           path.setAttribute("stroke-width", "1.3");
           path.setAttribute("stroke-linecap", "round");
           path.setAttribute("stroke-linejoin", "round");
           svg.append(path);
-          archiveIconBtn.append(svg);
-          track(archiveIconBtn, `archive:${rowKey}`, `select:${rowKey}`);
-          archiveIconBtn.addEventListener("click", (event) => {
-            event.stopPropagation();
-            void archiveBoardWithUndo(option);
-          });
-          card.append(archiveIconBtn);
+          icon.append(svg);
+          track(icon, `${deleting ? "delete" : "archive"}:${rowKey}`, `select:${rowKey}`);
+          card.append(icon);
         }
         list.append(item);
       }
@@ -684,22 +700,104 @@ export function createChromeView(ctx: ViewContext, actions: {
     menu.scrollTop = scrollTop;
   }
 
+  let pendingDelete: { option: BoardSummary; viewToken: string; opener: HTMLButtonElement } | undefined;
+
+  function openBoardDelete(option: BoardSummary, opener: HTMLButtonElement): void {
+    const viewToken = state.token;
+    if (!viewToken || state.destroyed || !deleteDialog || deleteDialog.open || !deleteCancel) return;
+    const id = deleteDialog.querySelector("#board-delete-id");
+    const root = deleteDialog.querySelector("#board-delete-root");
+    if (!id || !root) return;
+    pendingDelete = { option, viewToken, opener };
+    id.textContent = option.board_id;
+    root.textContent = option.workspace_root;
+    deleteDialog.showModal();
+    deleteCancel.focus();
+  }
+
+  function closeBoardDelete(): void {
+    const opener = pendingDelete?.opener;
+    pendingDelete = undefined;
+    deleteDialog?.close();
+    if (!state.destroyed) {
+      const menuOpen = elements.boardSwitcher.dataset.open === "true";
+      const restore = !menuOpen ? elements.boardTrigger : opener?.isConnected ? opener
+        : [...elements.boardMenu.querySelectorAll<HTMLElement>("[data-board-menu-focus]")]
+          .find(control => control.dataset.boardMenuFocus === opener?.dataset.boardMenuFocus) ?? elements.boardTrigger;
+      restore.focus({ preventScroll: true });
+    }
+  }
+
+  function cancelBoardDelete(): void {
+    if (deleteDialog?.open && !deleteConfirm?.disabled) closeBoardDelete();
+  }
+
+  deleteDialog?.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    cancelBoardDelete();
+  });
+  deleteCancel?.addEventListener("click", cancelBoardDelete);
+  deleteConfirm?.addEventListener("click", () => void confirmBoardDelete());
+
+  async function confirmBoardDelete(): Promise<void> {
+    if (!pendingDelete || !deleteDialog?.open || !deleteConfirm || deleteConfirm.disabled || state.destroyed) return;
+    const { option, viewToken } = pendingDelete;
+    if (viewToken !== state.token) { closeBoardDelete(); return; }
+    deleteConfirm.disabled = true;
+    deleteCancel?.setAttribute("aria-disabled", "true");
+    deleteCancel?.focus();
+    let result;
+    try {
+      result = await callServerTool("team_ui_board_delete", {
+        view_token: viewToken, workspace_root: option.workspace_root, board_id: option.board_id, confirm_board_id: option.board_id,
+      });
+    } catch { /* Report a localized transport failure below, without exposing host exception text. */ }
+    deleteConfirm.disabled = false;
+    deleteCancel?.removeAttribute("aria-disabled");
+    if (deleteDialog.open) closeBoardDelete();
+    if (state.destroyed) return;
+    const payload = payloadOf(result);
+    if (result?.isError || payload?.deleted !== true) {
+      if (viewToken === state.token) reportBoardOperationError(ctx, recoverStaleBoard, "chrome.board.deleteFailed", result);
+      return;
+    }
+    const matchesTarget = (boardId: string, workspaceRoot: string) => matchesBoardIdentity(option, boardId, workspaceRoot);
+    state.boards = state.boards.filter(board => !matchesTarget(board.board_id, board.workspace_root));
+    showToast(t("chrome.board.deleted", { boardId: option.board_id }), "ok");
+    if ((viewToken === state.token && payload.deleted_current === true) || matchesTarget(state.boardId, state.workspaceRoot)) {
+      setBoardMenu(false);
+      elements.boardTrigger.focus();
+      recoverStaleBoard();
+    } else {
+      if (elements.boardSwitcher.dataset.open === "true") renderBoardMenu();
+      if (state.token) void refreshBoardsForAutoFollow(false);
+    }
+  }
+
   async function archiveBoardWithUndo(option: BoardSummary): Promise<void> {
     const viewToken = state.token;
     if (!viewToken) return;
     const target = { view_token: viewToken, board_id: option.board_id, workspace_root: option.workspace_root };
     async function change(archived: boolean): Promise<void> {
-      const result = await callServerTool("team_ui_board_archive", { ...target, archived }).catch(() => null);
       if (state.destroyed || viewToken !== state.token) return;
-      if (!result || result.isError) {
-        showToast(archived ? t("chrome.board.archiveFailed") : t("chrome.board.restoreFailed"), "error");
+      const failure = archived ? "chrome.board.archiveFailed" : "chrome.board.restoreFailed";
+      let result;
+      try {
+        result = await callServerTool("team_ui_board_archive", { ...target, archived });
+      } catch {
+        if (!state.destroyed && viewToken === state.token) reportBoardOperationError(ctx, recoverStaleBoard, failure);
+        return;
+      }
+      if (state.destroyed || viewToken !== state.token) return;
+      if (result.isError) {
+        reportBoardOperationError(ctx, recoverStaleBoard, failure, result);
         return;
       }
       if (archived) {
         showToast(t("chrome.board.archived", { boardId: option.board_id }), "ok", { label: t("common.undo"), onUndo: () => void change(false) });
       } else showToast(t("chrome.board.restored", { boardId: option.board_id }), "ok");
       void refreshBoardsForAutoFollow(false);
-      if (option.board_id === state.boardId && option.workspace_root === state.workspaceRoot) void runPoll();
+      if (matchesBoardIdentity(option, state.boardId, state.workspaceRoot)) void runPoll();
     }
     await change(true);
   }

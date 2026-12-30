@@ -1,12 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { build } from "esbuild";
+import lockfile from "proper-lockfile";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { completeTaskWithGate } from "../src/external/completion-gate.js";
 import { runVerifyCommand } from "../src/external/verify-gate.js";
-import { runVerifyOnce, type VerifyLeaseOptions } from "../src/external/verify-lease.js";
+import { runVerifyOnce, verifyLeaseStateDir, type VerifyLeaseOptions } from "../src/external/verify-lease.js";
 import { TaskBoard } from "../src/task-board.js";
+import { DEFAULT_VERIFY_TIMEOUT_SECONDS } from "../src/types.js";
 
 const command = "node verify-fixture.cjs";
 const caller = "ext:worker";
@@ -50,6 +56,118 @@ function fixture() {
   });
   return { options, workspaceRoot, release, attempts, waitForStarts, cacheFiles, track };
 }
+
+function leaseLockPath(options: VerifyLeaseOptions): string {
+  const dir = verifyLeaseStateDir(options);
+  if (dir === null) throw new Error("missing fixture lease directory");
+  const digest = createHash("sha256").update(`${options.command}\0${options.timeoutSeconds ?? DEFAULT_VERIFY_TIMEOUT_SECONDS}\0${options.workspaceRoot}`)
+    .digest("hex").slice(0, 16);
+  return join(dir, `${options.taskId}-r${options.revision}-${digest}.lock`);
+}
+
+describe("verify lease locking", () => {
+  it.each([
+    "directory", "legacy file", "directory with an abandoned reaper",
+  ])("recovers a stale lock %s across processes without rerunning verification", async kind => {
+    const { options, workspaceRoot } = fixture();
+    const counter = join(workspaceRoot, "verify-starts.txt");
+    writeFileSync(join(workspaceRoot, "verify-fixture.cjs"), [
+      'require("node:fs").appendFileSync("verify-starts.txt", "started\\n");',
+      "setTimeout(() => {}, 150);",
+    ].join("\n"));
+    const target = leaseLockPath(options);
+    const leaseDir = dirname(target);
+    mkdirSync(leaseDir, { recursive: true });
+    if (kind === "legacy file") writeFileSync(target, "{}");
+    else mkdirSync(target);
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(target, old, old);
+    if (kind === "directory with an abandoned reaper") {
+      mkdirSync(`${target}.reap-1`);
+      utimesSync(`${target}.reap-1`, old, old);
+    }
+
+    const runner = join(workspaceRoot, "lease-runner.cjs");
+    const bundle = await build({ entryPoints: [resolve(__dirname, "../src/external/verify-lease.ts")],
+      platform: "node", format: "cjs", target: "node22", bundle: true, write: false });
+    writeFileSync(runner, [bundle.outputFiles[0]!.text, `
+      process.once("message", async () => {
+        try {
+          const outcome = await module.exports.runVerifyOnce({ ...${JSON.stringify(options)}, redact: text => text });
+          process.send({ passed: outcome.passed, aborted: outcome.aborted });
+        } catch (error) { console.error(error); process.exitCode = 1; }
+        finally { process.disconnect(); }
+      });
+      process.send("ready");
+    `].join("\n"));
+    const children = [1, 2].map(() => {
+      const child = spawn(process.execPath, [runner], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+      const ready = once(child, "message", { signal: AbortSignal.timeout(5000) }).then(([message]) => message);
+      const closed = once(child, "close");
+      void closed.catch(() => undefined);
+      return { child, ready, closed };
+    });
+    try {
+      await expect(Promise.all(children.map(({ ready }) => ready))).resolves.toEqual(["ready", "ready"]);
+      const outcomes = children.map(({ child }) => once(child, "message", { signal: AbortSignal.timeout(5000) }).then(([message]) => message));
+      for (const { child } of children) child.send("run");
+      await expect(Promise.all(outcomes)).resolves.toEqual([
+        { passed: true, aborted: false }, { passed: true, aborted: false },
+      ]);
+      await expect(Promise.all(children.map(({ closed }) => closed))).resolves.toEqual([[0, null], [0, null]]);
+      expect(readFileSync(counter, "utf8")).toBe("started\n");
+      expect(readdirSync(leaseDir)).toEqual([`${basename(target, ".lock")}.json`]);
+    } finally {
+      for (const { child } of children) if (child.exitCode === null && child.signalCode === null) child.kill();
+      await Promise.allSettled(children.map(({ closed }) => closed));
+    }
+  });
+
+  it("waits for a fresh legacy lock without removing it", async () => {
+    const { options, attempts, release, track } = fixture();
+    const target = leaseLockPath(options);
+    mkdirSync(verifyLeaseStateDir(options)!, { recursive: true });
+    writeFileSync(target, "{}");
+    const controller = new AbortController();
+    release();
+    const running = track(runVerifyOnce({ ...options, signal: controller.signal }));
+    await delay(175);
+    controller.abort();
+    await expect(running).resolves.toMatchObject({ passed: false, aborted: true });
+    expect(attempts()).toBe(0);
+    expect(readFileSync(target, "utf8")).toBe("{}");
+  });
+
+  it("aborts on a compromised heartbeat without removing a replacement lock or caching a result", async () => {
+    const { options, waitForStarts, cacheFiles, track } = fixture();
+    const realLock = lockfile.lock;
+    // Keep the default update interval, but shorten the stale window for the test.
+    const lock = vi.spyOn(lockfile, "lock").mockImplementation((file, config) => realLock(file, { ...config, stale: 5_000 }));
+    onTestFinished(() => { lock.mockRestore(); });
+    const running = track(runVerifyOnce(options));
+    await waitForStarts(1);
+    const target = leaseLockPath(options);
+    renameSync(target, `${target}.moved`);
+    mkdirSync(target);
+    const replacementTime = new Date(Date.now() - 1000);
+    utimesSync(target, replacementTime, replacementTime);
+
+    await expect(running).resolves.toMatchObject({ passed: false, aborted: true });
+    expect(existsSync(target)).toBe(true);
+    expect(cacheFiles()).toEqual([]);
+  });
+
+  it("keeps distinct revisions' locks independently owned in one process", async () => {
+    const { options, release, waitForStarts, track } = fixture();
+    const next = { ...options, revision: 2 };
+    const running = [track(runVerifyOnce(options)), track(runVerifyOnce(next))];
+    await waitForStarts(2);
+    expect([existsSync(leaseLockPath(options)), existsSync(leaseLockPath(next))]).toEqual([true, true]);
+    release();
+    for (const attempt of running) await expect(attempt).resolves.toMatchObject({ passed: true, aborted: false });
+    expect([existsSync(leaseLockPath(options)), existsSync(leaseLockPath(next))]).toEqual([false, false]);
+  });
+});
 
 describe("E1-14 verify cancellation", () => {
   it("cancels the first and joining waiters independently of a surviving waiter", async () => {

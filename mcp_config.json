@@ -79,6 +79,7 @@
         "team_ui_task_reassign_retry": { "eager": false },
         "team_ui_member_switch_model": { "eager": false },
         "team_ui_board_archive": { "eager": false },
+        "team_ui_board_delete": { "eager": false },
         "team_ui_boards_cleanup": { "eager": false },
         "team_ui_runtime_policy_get": { "eager": false },
         "team_ui_runtime_policy_save": { "eager": false },

@@ -19,7 +19,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const modelEntry = fileURLToPath(new URL('../src/external/model-factory.ts', import.meta.url));
 // Snapshot of the merged ListTools definitions. Normalize object key order, but
 // preserve tool/enum order, defaults, annotations and all metadata.
-const EAGER_TOOL_DIGEST = 'e4b3872d76a73a637f4edab8ced07ae54d75bd8b9a862c99b02bd6e981d95a03';
+const EAGER_TOOL_DIGEST = '2429922f59975dc4addad4941d9b4fb11c29a32e3ab0e74708ce14cf2ab4b7fb';
 const protocols = [
   ['openai-completions', 'openai'], ['openai-responses', 'openai'],
   ['anthropic-messages', 'anthropic'], ['google-generative-ai', 'google'],
@@ -148,7 +148,7 @@ function digest(tools: Tool[]) {
   )).digest('hex');
 }
 
-it('starts CLI and stdio without exporting schemas; caches the exact 61 schemas on first ListTools', async () => {
+it('starts CLI and stdio without exporting schemas; caches the exact 62 schemas on first ListTools', async () => {
   const cli = launch(['--board', 'list', scratch, 'coldstart-cli']);
   let output = '';
   cli.stdout.setEncoding('utf8').on('data', text => { output += text; });
@@ -216,9 +216,9 @@ it('starts CLI and stdio without exporting schemas; caches the exact 61 schemas 
     const first = await rpc<{ tools: Tool[] }>('tools/list');
     const firstMs = performance.now() - firstStart;
     const listed = await stats();
-    expect(first.tools).toHaveLength(61);
-    expect(new Set(first.tools.map(tool => tool.name)).size).toBe(61);
-    expect(first.tools.filter(tool => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.[0] === 'app')).toHaveLength(45);
+    expect(first.tools).toHaveLength(62);
+    expect(new Set(first.tools.map(tool => tool.name)).size).toBe(62);
+    expect(first.tools.filter(tool => (tool._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.[0] === 'app')).toHaveLength(46);
     const summaryTools = new Map([['team_board_summary', 'model'], ['team_ui_board_summary', 'app']]);
     const switchModel = first.tools.find(tool => tool.name === 'team_ui_member_switch_model');
     expect(switchModel?.inputSchema.properties?.reasoning_effort).toEqual({
@@ -234,8 +234,8 @@ it('starts CLI and stdio without exporting schemas; caches the exact 61 schemas 
         } },
       });
     }
-    expect(listed.hits['schema:json']).toBe(61);
-    expect(listed.hits['schema:parse']).toBe(61);
+    expect(listed.hits['schema:json']).toBe(62);
+    expect(listed.hits['schema:parse']).toBe(62);
     const secondStart = performance.now();
     const second = await rpc<{ tools: Tool[] }>('tools/list');
     const secondMs = performance.now() - secondStart;
@@ -248,7 +248,7 @@ it('starts CLI and stdio without exporting schemas; caches the exact 61 schemas 
     expect(mcp.stderr()).toBe('');
     console.info(`Cold-start comparison: --board ${cliStats.elapsed.toFixed(1)} ms (0 schemas); ` +
       `MCP initialize ${started.elapsed.toFixed(1)} ms (0 schemas); ` +
-      `ListTools first ${firstMs.toFixed(1)} ms (61 conversions) vs cached ${secondMs.toFixed(1)} ms (0 additional).`);
+      `ListTools first ${firstMs.toFixed(1)} ms (62 conversions) vs cached ${secondMs.toFixed(1)} ms (0 additional).`);
   } finally {
     lines.close();
     if (mcp.child.exitCode === null) mcp.child.kill();
