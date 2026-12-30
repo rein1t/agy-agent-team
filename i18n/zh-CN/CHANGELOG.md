@@ -4,6 +4,26 @@
 
 本文件记录 Agent Team 的重要变化，风格参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 1.4.2
+
+以下为 1.4.2 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。
+
+### 新增
+
+- **永久删除已归档看板（`team_ui_board_delete`）**：此工具仅供 App 使用，要求 `confirm_board_id` 与看板 ID 完全匹配，并通过 `menuTarget` 授权。`deleteArchivedBoard()` 验证 `.agent-team/<boardId>` 的真实目录链未被重定向，要求存在有效且私有的 `archive.json`，拒绝删除保留的非看板条目；若仍有运行中、空闲或受阻成员，或工作区、交接、执行、验证租约尚未释放，也会拒绝删除。删除时会逐出缓存的看板句柄并使绑定的视图会话失效，将看板移入独占的 `0o700` 隔离目录，按 `(dev, ino)` 核验目录身份后同步删除，不跟随链接。摘要缓存随之失效，`forgetBoard()` 会尽可能从 `recent-boards.json` 移除对应条目。显示已归档看板时，只有「已归档」行提供危险删除操作。模态 `<dialog>` 默认聚焦「取消」，支持按 Escape 取消，并防止重复提交。删除当前看板后会自动恢复视图；删除和归档均按 Windows 或 POSIX 路径形式匹配工作区。简体中文和英文各有 1,580 个本地化键。MCP 服务器提供 62 个工具，其中 46 个仅供 App 使用。
+
+### 修复
+
+- **跨工作区菜单归档与过期视图恢复**：`menuTarget` 将 `switchWorkspaceRoot` 传给 `availableBoards`，仍遵循已批准根目录和 `knownWorkspaceRoots` 的授权规则。归档失败时显示诊断错误码；收到 `TEAM_UI_VIEW_EXPIRED` 时触发 `recoverBoard()`，不重放原写入操作。
+- **只读 `git grep` 防护**：拒绝 `--` 之前的 `-O`、含 `O` 的组合短选项，以及 `--open-files-in-pager`（含该长选项的缩写）。
+- **验证租约加锁**：`verify-lease.ts` 改用 `proper-lockfile`，不再手动移除锁文件；通过 `onCompromised` 取消验证，串行恢复过期锁，并安全迁移旧版普通文件形式的 `.lock` 条目。
+- **本地 CLI 流式回复上限**：`opencode-cli` 和 `dsh-cli` 将累计回复文本限制为 `MAX_LINE`，超限时按格式错误终止子进程的输出流，与 `agy-cli` 和 `gemini-cli` 一致。
+- **看板轮询与清理**：仅当交互缩短轮询间隔（`delay < previousDelay`）时，`activatePolling()` 才中止进行中的快照请求，避免持续输入导致轮询迟迟无法完成。`teardownAll()` 中止 `boot()` 中所有 `document` 监听器共用的 `AbortController`。
+
+### 改进
+
+- **发布元数据**：将版本声明统一为 `1.4.2`。
+
 ## 1.4.1
 
 以下为 1.4.1 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。

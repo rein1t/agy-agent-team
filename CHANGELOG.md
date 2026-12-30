@@ -4,6 +4,26 @@
 
 This file records notable changes to Agent Team, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.4.2
+
+These are the changes in 1.4.2. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
+
+### Added
+
+- **Permanent deletion of archived boards (`team_ui_board_delete`)**: This app-only tool requires an exact `confirm_board_id` match and `menuTarget` authorization. `deleteArchivedBoard()` verifies the non-redirected `.agent-team/<boardId>` directory chain and a valid private `archive.json`, rejects reserved non-board entries, and refuses deletion if members are active, idle, or blocked, or workspace, handover, execution, or verification leases remain held. It evicts cached board handles and bound view sessions, stages the board in an exclusive `0o700` quarantine directory, and removes it synchronously without following links, pinning directories by `(dev, ino)`. It invalidates summary caches, and `forgetBoard()` removes the board's entry from `recent-boards.json` when possible. With archived boards shown, only `[Archived]` rows display the danger action. A modal `<dialog>` focuses Cancel by default, lets Escape cancel, and blocks duplicate submissions. Deleting the active board automatically recovers the view. Delete and archive use path-aware Windows and POSIX workspace matching. English and Simplified Chinese each have 1,580 locale keys. The MCP server exposes 62 tools (46 app-only).
+
+### Fixed
+
+- **Cross-workspace menu archiving and expired view recovery**: `menuTarget` passes `switchWorkspaceRoot` to `availableBoards` without bypassing approved-root or `knownWorkspaceRoots` authorization. Archive failures show diagnostic error codes; `TEAM_UI_VIEW_EXPIRED` triggers `recoverBoard()` without replaying the write.
+- **Read-only `git grep` guard**: Rejects `-O`, bundled short flags containing `O`, and `--open-files-in-pager` (including long-option abbreviations) before `--`.
+- **Verification lease locking**: `verify-lease.ts` replaces manual lockfile unlinking with `proper-lockfile`, cancels verification via `onCompromised`, serializes stale-lock recovery, and safely migrates legacy regular-file `.lock` entries.
+- **Local CLI streaming reply bounds**: `opencode-cli` and `dsh-cli` cap cumulative reply text at `MAX_LINE` and terminate overflowing child streams as malformed, matching `agy-cli` and `gemini-cli`.
+- **Board polling and teardown**: `activatePolling()` aborts an in-flight snapshot only when interaction shortens the poll delay (`delay < previousDelay`), so continuous typing no longer starves polling. `teardownAll()` aborts the single `AbortController` shared by all `boot()` document listeners.
+
+### Changed
+
+- **Release metadata**: Synchronized version declarations to `1.4.2`.
+
 ## 1.4.1
 
 These are the changes in 1.4.1. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
