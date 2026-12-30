@@ -56,12 +56,20 @@ describe("archived-board delete modal markup", () => {
   });
 });
 
-// Run the real coordinator recovery path without booting the unrelated MCP panes.
-const source = ts.createSourceFile("main.ts", readFileSync(new URL("../ui/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const names = ["recoverStaleBoard", "recoverBoard", "beginBoardBootstrap", "bootstrapArgs", "bootstrapReply",
-  "clearSessionState", "installBoardResult", "updateBoardDirectory", "showNeedsSelection"];
-const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
-const coordinator = new Script(transformSync(`${functions.map(node => node.getText(source)).join("\n")}\nrecoverStaleBoard;`, { loader: "ts" }).code);
+// Run the real browser recovery and delete handlers without booting the unrelated MCP panes.
+function viewScript(file: string, names: string[]) {
+  const source = ts.createSourceFile(file, readFileSync(new URL(`../ui/${file}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const methods: string[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? "")) methods.push(node.getText(source));
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return new Script(transformSync(`${methods.join("\n")}\n${names[0]};`, { loader: "ts" }).code);
+}
+
+const coordinator = viewScript("main.ts", ["recoverStaleBoard", "recoverBoard", "beginBoardBootstrap", "bootstrapArgs", "bootstrapReply",
+  "clearSessionState", "installBoardResult", "updateBoardDirectory", "showNeedsSelection"]);
 const readerPath = "../ui/snapshot-reader.ts";
 const reader = await import(readerPath);
 
@@ -93,6 +101,49 @@ function recoveryFixture() {
   }) as () => void;
   return { recoverStaleBoard, state, stopLiveSync, stopPolling, startLiveSync, callServerTool, reply: (value: unknown) => reply(value) };
 }
+
+describe("chrome board deletion identity", () => {
+  const deleteScript = viewScript("chrome-view.ts", ["confirmBoardDelete", "matchesBoardIdentity"]);
+  const boardAt = (workspace_root: string, board_id = "old-board") => ({ board_id, workspace_root, task_count: 1, archived: true });
+
+  function fixture(workspaceRoot: string, option: ReturnType<typeof boardAt>, boards: ReturnType<typeof boardAt>[]) {
+    const state = { token: "view", boardId: "old-board", workspaceRoot, destroyed: false, boards };
+    const deleteDialog = { open: true };
+    const recoverStaleBoard = vi.fn(), refreshBoardsForAutoFollow = vi.fn(), setBoardMenu = vi.fn();
+    const confirmBoardDelete = deleteScript.runInNewContext({
+      payloadOf: reader.payloadOf, state, pendingDelete: { option, viewToken: state.token },
+      deleteDialog, deleteConfirm: { disabled: false }, deleteCancel: null,
+      closeBoardDelete: () => { deleteDialog.open = false; },
+      callServerTool: async () => ({ structuredContent: { deleted: true, deleted_current: false } }),
+      t: (key: string) => key, showToast: vi.fn(), recoverStaleBoard, refreshBoardsForAutoFollow, setBoardMenu,
+      elements: { boardSwitcher: { dataset: {} }, boardTrigger: { focus() {} } },
+    }) as () => Promise<void>;
+    return { state, confirmBoardDelete, recoverStaleBoard, refreshBoardsForAutoFollow, setBoardMenu };
+  }
+
+  it("leaves the current POSIX board alone when only the target root's case differs", async () => {
+    const current = boardAt("/srv/App");
+    const target = boardAt("/srv/app");
+    const other = boardAt("/srv/app", "OLD-BOARD");
+    const f = fixture(current.workspace_root, target, [current, target, other]);
+    await f.confirmBoardDelete();
+    expect(f.state.boards).toEqual([current, other]);
+    expect(f.recoverStaleBoard).not.toHaveBeenCalled();
+    expect(f.refreshBoardsForAutoFollow).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("filters the Windows board and recovers despite directory casing differences", async () => {
+    const directoryEntry = boardAt("F:\\Projects\\App", "OLD-BOARD");
+    const target = boardAt("f:\\projects\\app");
+    const other = boardAt(target.workspace_root, "another-board");
+    const f = fixture(directoryEntry.workspace_root, target, [directoryEntry, other]);
+    await f.confirmBoardDelete();
+    expect(f.state.boards).toEqual([other]);
+    expect(f.setBoardMenu).toHaveBeenCalledExactlyOnceWith(false);
+    expect(f.recoverStaleBoard).toHaveBeenCalledExactlyOnceWith();
+    expect(f.refreshBoardsForAutoFollow).not.toHaveBeenCalled();
+  });
+});
 
 describe("main board mutation recovery", () => {
   it("clears the stale snapshot and stops polling before bootstrapping without an old token", async () => {

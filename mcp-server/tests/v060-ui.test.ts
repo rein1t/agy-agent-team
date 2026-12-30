@@ -533,9 +533,8 @@ describe("archived board deletion and mutation diagnostics", () => {
   it.each([true, false])("clears the current view and recovers when deleted_current=%s", async deletedCurrent => {
     const f = fixture();
     if (!deletedCurrent) {
-      // Current matches the target pair even if the directory uses different root casing.
+      // The current board matches the target even without the server's deleted_current flag.
       f.state.boardId = "old";
-      f.state.workspaceRoot = "/WORKSPACE";
     }
     f.callServerTool.mockResolvedValueOnce(deleted(deletedCurrent));
     f.showArchived();

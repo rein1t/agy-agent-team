@@ -11,6 +11,15 @@ import { actionButton, cacheMetrics, clamp, compactTokens, copyText, effectiveCo
 type SummaryFormat = "handover" | "pr";
 const MEMBER_PREVIEW_COUNT = 6;
 
+function matchesBoardIdentity(option: BoardSummary, boardId: string, workspaceRoot: string): boolean {
+  const windowsPath = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+  if (windowsPath.test(option.workspace_root) && windowsPath.test(workspaceRoot)) {
+    return option.board_id.toLowerCase() === boardId.toLowerCase()
+      && option.workspace_root.toLowerCase() === workspaceRoot.toLowerCase();
+  }
+  return option.board_id === boardId && option.workspace_root === workspaceRoot;
+}
+
 export function createChromeView(ctx: ViewContext, actions: {
   openDrawer(mode: "plan"): void;
   closeDrawer(): void;
@@ -752,8 +761,7 @@ export function createChromeView(ctx: ViewContext, actions: {
       if (viewToken === state.token) reportBoardOperationError(ctx, recoverStaleBoard, "chrome.board.deleteFailed", result);
       return;
     }
-    const matchesTarget = (boardId: string, workspaceRoot: string) => option.board_id === boardId
-      && option.workspace_root.toLowerCase() === workspaceRoot.toLowerCase();
+    const matchesTarget = (boardId: string, workspaceRoot: string) => matchesBoardIdentity(option, boardId, workspaceRoot);
     state.boards = state.boards.filter(board => !matchesTarget(board.board_id, board.workspace_root));
     showToast(t("chrome.board.deleted", { boardId: option.board_id }), "ok");
     if ((viewToken === state.token && payload.deleted_current === true) || matchesTarget(state.boardId, state.workspaceRoot)) {
@@ -789,7 +797,7 @@ export function createChromeView(ctx: ViewContext, actions: {
         showToast(t("chrome.board.archived", { boardId: option.board_id }), "ok", { label: t("common.undo"), onUndo: () => void change(false) });
       } else showToast(t("chrome.board.restored", { boardId: option.board_id }), "ok");
       void refreshBoardsForAutoFollow(false);
-      if (option.board_id === state.boardId && option.workspace_root === state.workspaceRoot) void runPoll();
+      if (matchesBoardIdentity(option, state.boardId, state.workspaceRoot)) void runPoll();
     }
     await change(true);
   }
