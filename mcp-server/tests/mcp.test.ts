@@ -295,7 +295,7 @@ describe('Antigravity stdio MCP task board', () => {
   it('exposes all board, management and view tools and returns compact JSON', async () => {
     const { workspace } = await newSession();
     const client = await connect();
-    expect(client.getServerVersion()).toMatchObject({ name: 'agent-team-task-board', version: '1.4.0' });
+    expect(client.getServerVersion()).toMatchObject({ name: 'agent-team-task-board', version: '1.4.1' });
     const { tools } = await client.listTools();
     const config = JSON.parse(await readFile(new URL('../../mcp_config.json', import.meta.url), 'utf8'));
     expect(tools.map(({ name }) => name).sort()).toEqual(Object.keys(config.mcpServers['task-board'].tools).sort());

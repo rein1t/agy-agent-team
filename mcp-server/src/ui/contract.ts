@@ -2,7 +2,7 @@ import type { MemberContinuationEvidence, MemberRuntimeEvidence } from "../exter
 import type { PlanDecisionSource, ReviewDecisionSource, ReviewEligibility } from "../types.js";
 
 /** Shared plugin version used by the MCP server and App. */
-export const PLUGIN_VERSION = "1.4.0";
+export const PLUGIN_VERSION = "1.4.1";
 
 /** The canonical and experimental names of this plugin, not arbitrary owner prefixes. */
 export const AGENT_TEAM_PLUGIN_NAMES = ["agent-team", "rein1t--agent-team"] as const;

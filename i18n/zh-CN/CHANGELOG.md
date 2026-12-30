@@ -4,6 +4,21 @@
 
 本文件记录 Agent Team 的重要变化，风格参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 1.4.1
+
+以下为 1.4.1 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。
+
+### 修复
+
+- **`team-wake` Sidecar 启用检测与心跳回退**：识别 `~/.gemini/config/config.json` 中的 `enabled`、`disabled`、`unconfigured` 三种状态，兼容较新 Antigravity 写入的包含 `{ projectId, schemaVersion: 1 }` 但没有 `enabled: true` 的条目。显式设置 `enabled: false` 时，即使存在有效心跳也保持禁用。未配置时，`readWakeConsumerHealth()` 验证唤醒目录链，仅在消费者未停止且心跳处于有效时间窗口内时才使用心跳判断；因时钟偏差而超出窗口的未来心跳也会被拒绝。`doctor.ts` 将实际唤醒健康状态纳入就绪报告。回归测试验证 `enableSidecarConfig()` 保留 `projectId`、`schemaVersion: 1` 和同级条目。
+- **Codex CLI 可执行文件查找**：`CliBinarySpec` 新增仅为 Codex 启用的 `preferPathBeforePlatformCandidates`。Codex 依次查找 `AGENT_TEAM_CODEX_BIN`（严格校验）、`COMMANDCODEX_CODEX_BIN`、`PATH`，最后查找 Windows 上的 Codex Desktop 缓存（`%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`），避免旧版桌面缓存优先于 `PATH` 中的新版本。`agy-cli` 和 `dsh-cli` 保留原有查找顺序。
+
+### 改进
+
+- **Codex CLI 全局 MCP 隔离**：只读和可写轮次默认都传入 `-c mcp_servers={}`，避免 Codex 在启动时加载无关的全局 MCP 服务器。设置 `AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP=1` 仅可在可写轮次中显式启用；该设置在只读和复核轮次中无效，也不会传给子进程。
+- **托管工作树根目录与 Vitest 隔离**：Windows 默认使用 `%LOCALAPPDATA%\agent-team-wt`（可回退到用户配置文件目录或主目录），避免 Codex 沙箱扫描 `%TEMP%` 的访问控制列表（ACL），也不在目标仓库内创建工作树。POSIX 继续使用 `os.tmpdir()`。可选的 `AGENT_TEAM_WORKTREE_ROOT` 拒绝相对路径、NUL 字节、作为根目录的符号链接或目录联接，以及仓库根目录或其子目录。保留 `agent-team-<member>-*/{worktree,hooks}` 布局，与 `worktree-merge.ts` 的清理和垃圾回收兼容。`active-workspace.ts` 防止托管检出目录覆盖主工作区记录，同时不向轻量 Hook 包引入 Git 工具。若未配置根目录，Vitest 使用临时 `AGENT_TEAM_WORKTREE_ROOT`，并在测试结束时将其删除。
+- **发布元数据**：将版本声明统一为 `1.4.1`。
+
 ## 1.4.0
 
 以下为 1.4.0 的变更。发布日期与正式状态以 [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) 为准。

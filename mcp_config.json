@@ -6,7 +6,7 @@
         "${PLUGIN_ROOT}/dist/mcp-server/index.js"
       ],
       "env": {
-        "AGENT_TEAM_PLUGIN_VERSION": "1.4.0",
+        "AGENT_TEAM_PLUGIN_VERSION": "1.4.1",
         "AGENT_TEAM_STATE_DIR": ".agent-team",
         "AGENT_TEAM_MAX_TASKS": "256"
       },
