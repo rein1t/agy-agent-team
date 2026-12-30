@@ -130,6 +130,7 @@ export function defaultWakeHome(home: string | undefined = systemHome()): string
   try {
     const stats = nodeFs.lstatSync(config);
     if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    if (path.relative(nodeFs.realpathSync(config), config) !== "") return null;
   } catch {
     return null;
   }
@@ -183,30 +184,45 @@ export function sidecarEnabled(home?: string): boolean {
     const configHome = defaultWakeHome(home);
     if (configHome === null) return false;
     const text = readPrivateFile(path.join(configHome, SIDECAR_CONFIG_FILE_NAME));
-    return text !== null && parseSidecarEnabled(text);
+    return text !== null && parseSidecarConfigState(text) === "enabled";
   } catch {
     return false;
   }
 }
 
-function parseSidecarEnabled(text: string): boolean {
-  if (TEAM_WAKE_SIDECAR_ID === null) return false;
-  const parsed: unknown = JSON.parse(text);
-  if (!isRecord(parsed) || !isRecord(parsed.sidecars)) return false;
+type SidecarConfigState = "enabled" | "disabled" | "unconfigured";
+
+function parseSidecarConfigState(text: string): SidecarConfigState {
+  if (TEAM_WAKE_SIDECAR_ID === null) return "unconfigured";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return "unconfigured";
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.sidecars)) return "unconfigured";
   const entry = parsed.sidecars[TEAM_WAKE_SIDECAR_ID];
-  return isRecord(entry) && entry.enabled === true;
+  if (!isRecord(entry)) return "unconfigured";
+  if (entry.enabled === false) return "disabled";
+  if (entry.enabled === true) return "enabled";
+  // Newer hosts register running sidecars with metadata rather than an enabled flag.
+  if (entry.enabled === undefined && (entry.schemaVersion === 1 ||
+      (typeof entry.projectId === "string" && entry.projectId.trim().length > 0))) return "enabled";
+  return "unconfigured";
 }
 
-async function sidecarEnabledAsync(home = systemHome()): Promise<boolean> {
-  if (TEAM_WAKE_SIDECAR_ID === null || typeof home !== "string" || !path.isAbsolute(home)) return false;
+async function sidecarConfigStateAsync(home = systemHome()): Promise<SidecarConfigState> {
+  if (TEAM_WAKE_SIDECAR_ID === null) return "disabled";
+  if (typeof home !== "string" || !path.isAbsolute(home)) return "unconfigured";
   try {
     const config = path.join(home, ".gemini", "config");
     const stats = await nodeFsp.lstat(config);
-    if (stats.isSymbolicLink() || !stats.isDirectory()) return false;
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return "unconfigured";
+    if (path.relative(await nodeFsp.realpath(config), config) !== "") return "unconfigured";
     const file = await readPrivateBytes(path.join(config, SIDECAR_CONFIG_FILE_NAME), MAX_SIDECAR_CONFIG_BYTES);
-    return file !== null && parseSidecarEnabled(file.bytes.toString("utf8"));
+    return file === null ? "unconfigured" : parseSidecarConfigState(file.bytes.toString("utf8"));
   } catch {
-    return false;
+    return "unconfigured";
   }
 }
 
@@ -390,10 +406,15 @@ export async function readWakeConsumerHealth(
     degraded_reasons: [],
     delivered: 0,
   });
-  if (!await sidecarEnabledAsync(options.home)) return empty(false, "disabled");
+  if (TEAM_WAKE_SIDECAR_ID === null) return empty(false, "disabled");
+  const configState = await sidecarConfigStateAsync(options.home);
+  if (configState === "disabled") return empty(false, "disabled");
   let directory: string;
   try {
     directory = options.home === undefined ? resolveWakeHome(undefined) : requireWakeHome(options.home);
+    // A heartbeat may replace missing configuration, but never trust one read
+    // through a symlinked wake directory or config ancestor.
+    if (configState === "unconfigured") await assertDirectoryChain(directory, false);
   } catch {
     return empty(false, "disabled");
   }
@@ -422,12 +443,18 @@ export async function readWakeConsumerHealth(
   let status: WakeConsumerStatus;
   const degradedReasons: WakeConsumerDegradedReason[] = [];
   if (state === null) {
+    if (configState === "unconfigured") return empty(false, "disabled");
     status = corrupt ? "corrupt" : "starting";
   } else {
     const nowMs = clock.now().getTime();
     const heartbeatMs = state.heartbeatAt === null ? null : Date.parse(state.heartbeatAt);
     const stoppedMs = state.stoppedAt === null ? null : Date.parse(state.stoppedAt);
-    if (stoppedMs !== null && (heartbeatMs === null || stoppedMs >= heartbeatMs)) {
+    const stopped = stoppedMs !== null && (heartbeatMs === null || stoppedMs >= heartbeatMs);
+    if (configState === "unconfigured" && (stopped || heartbeatMs === null ||
+        !(nowMs - heartbeatMs <= staleMs && heartbeatMs - nowMs <= staleMs))) {
+      return empty(false, "disabled");
+    }
+    if (stopped) {
       status = "stopped";
     } else if (heartbeatMs === null) {
       status = "starting";

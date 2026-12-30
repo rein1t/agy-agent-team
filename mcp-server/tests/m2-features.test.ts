@@ -371,6 +371,20 @@ describe('one-click Sidecar enable', () => {
     });
   });
 
+  it('preserves host-registered Sidecar metadata and leaves sibling entries unchanged', async () => {
+    mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+    const wakeEntry = { projectId: 'team-project', schemaVersion: 1 };
+    const siblingEntry = { projectId: 'other-project', schemaVersion: 1 };
+    writeFileSync(configPath(), JSON.stringify({
+      sidecars: { 'agent-team/team-wake': wakeEntry, 'other/plugin': siblingEntry },
+    }));
+
+    expect(await enableSidecarConfig(home)).toMatchObject({ enabled: true, created: false });
+    expect(JSON.parse(readFileSync(configPath(), 'utf8'))).toEqual({
+      sidecars: { 'agent-team/team-wake': { ...wakeEntry, enabled: true }, 'other/plugin': siblingEntry },
+    });
+  });
+
   it('refuses to overwrite a malformed host config and leaves it untouched', async () => {
     const directory = join(home, '.gemini', 'config');
     mkdirSync(directory, { recursive: true });

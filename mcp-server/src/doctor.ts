@@ -278,7 +278,6 @@ export async function runTeamDoctor(options: DoctorOptions): Promise<DoctorRepor
   // heartbeat, backlog, ack and failure numbers that gate uses before it
   // short-circuits a wait.
   const wakeSettings = wakeSidecarSettings(home);
-  const wakeEnabled = wakeSettings.sidecar_enabled;
   const leadBinding = options.workspaceRoot && options.boardId
     ? await boardLeadConversation({ workspaceRoot: options.workspaceRoot, stateDir, boardId: options.boardId }).catch(() => null)
     : null;
@@ -288,6 +287,7 @@ export async function runTeamDoctor(options: DoctorOptions): Promise<DoctorRepor
     ...(options.boardId === undefined ? {} : { boardId: options.boardId }),
     ...(leadBinding === null ? {} : { conversationId: leadBinding.conversation_id }),
   });
+  const wakeEnabled = wakeSettings.sidecar_enabled || wakeHealth.enabled;
   const sidecarStatus: DoctorSeverity = !wakeEnabled
     ? "warn"
     : runtimeHealth.connected && wakeHealth.ready
@@ -324,6 +324,7 @@ export async function runTeamDoctor(options: DoctorOptions): Promise<DoctorRepor
         ] }),
     details: {
       ...wakeSettings,
+      sidecar_enabled: wakeEnabled,
       runtime_connected: runtimeHealth.connected,
       mcp_pid: runtimeHealth.pid ?? null,
       lead_bound: leadBound,

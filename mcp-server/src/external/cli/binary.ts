@@ -37,6 +37,7 @@ export interface CliBinarySpec {
   /** A populated override for one of these keys is authoritative even when stale. */
   readonly strictBinaryEnvVars?: readonly string[];
   readonly platformCandidates?: (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => Iterable<string>;
+  readonly preferPathBeforePlatformCandidates?: boolean;
   /** Ordered, trusted suffixes, not executable types supplied by the environment. */
   readonly pathExtensions?: readonly string[];
 }
@@ -48,16 +49,14 @@ function executable(file: string): boolean {
   return !!stat?.isFile() && (WINDOWS || (stat.mode & 0o111) !== 0 || /\.[cm]?js$/iu.test(file));
 }
 
-export function resolveCliBinary(env: NodeJS.ProcessEnv, spec: CliBinarySpec): string | undefined {
-  for (const key of spec.binaryEnvVars) {
-    const value = readEnvValue(env, key)?.trim();
-    if (!value) continue;
-    if (executable(value)) return path.resolve(value);
-    if (spec.strictBinaryEnvVars?.includes(key)) return undefined;
-  }
+function resolvePlatformCandidate(env: NodeJS.ProcessEnv, spec: CliBinarySpec): string | undefined {
   for (const file of spec.platformCandidates?.(env, process.platform) ?? []) {
     if (isAbsolute(file) && executable(file)) return file;
   }
+  return undefined;
+}
+
+function resolvePathCandidate(env: NodeJS.ProcessEnv, spec: CliBinarySpec): string | undefined {
   const extensions = spec.pathExtensions ?? (WINDOWS ? [".exe", ".com", ".cmd", ".bat", ""] : [""]);
   for (const entry of readEnvValue(env, "PATH")?.split(path.delimiter) ?? []) {
     const dir = entry.replace(/^"|"$/gu, "");
@@ -71,6 +70,18 @@ export function resolveCliBinary(env: NodeJS.ProcessEnv, spec: CliBinarySpec): s
     }
   }
   return undefined;
+}
+
+export function resolveCliBinary(env: NodeJS.ProcessEnv, spec: CliBinarySpec): string | undefined {
+  for (const key of spec.binaryEnvVars) {
+    const value = readEnvValue(env, key)?.trim();
+    if (!value) continue;
+    if (executable(value)) return path.resolve(value);
+    if (spec.strictBinaryEnvVars?.includes(key)) return undefined;
+  }
+  return spec.preferPathBeforePlatformCandidates === true
+    ? resolvePathCandidate(env, spec) ?? resolvePlatformCandidate(env, spec)
+    : resolvePlatformCandidate(env, spec) ?? resolvePathCandidate(env, spec);
 }
 
 export interface CliArgumentPolicy {
