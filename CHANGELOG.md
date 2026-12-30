@@ -4,6 +4,21 @@
 
 This file records notable changes to Agent Team, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.4.1
+
+These are the changes in 1.4.1. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
+
+### Fixed
+
+- **`team-wake` Sidecar enablement and heartbeat fallback**: Recognizes `enabled`, `disabled`, and `unconfigured` states in `~/.gemini/config/config.json`, including newer Antigravity entries with `{ projectId, schemaVersion: 1 }` but no `enabled: true`. Explicit `enabled: false` remains disabled even with a live heartbeat. When unconfigured, `readWakeConsumerHealth()` verifies the wake directory chain and falls back only to a live heartbeat from a consumer that has not stopped. It rejects heartbeats outside the freshness window, including those too far in the future due to clock skew. `doctor.ts` includes effective wake health in its readiness report. Regression tests verify that `enableSidecarConfig()` preserves `projectId`, `schemaVersion: 1`, and sibling entries.
+- **Codex CLI binary resolution**: `CliBinarySpec` adds `preferPathBeforePlatformCandidates`, enabled only for Codex. Codex checks `AGENT_TEAM_CODEX_BIN` (strict), then `COMMANDCODEX_CODEX_BIN`, then `PATH`, and only then the Windows Codex Desktop cache (`%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`). This prevents stale Desktop binaries from shadowing newer `PATH` installs. `agy-cli` and `dsh-cli` keep their existing search order.
+
+### Changed
+
+- **Codex CLI global MCP isolation**: Both read-only and writable turns now pass `-c mcp_servers={}` by default so Codex does not load unrelated global MCP servers on startup. Set `AGENT_TEAM_CODEX_ALLOW_GLOBAL_MCP=1` to opt in for writable turns only; the adapter ignores it in read-only and review turns and does not pass it to the child process.
+- **Managed worktree roots and Vitest isolation**: Windows defaults to `%LOCALAPPDATA%\agent-team-wt` (with profile and home fallbacks) to avoid Codex sandbox ACL scans over `%TEMP%` without putting worktrees in target repositories. POSIX keeps `os.tmpdir()`. The optional `AGENT_TEAM_WORKTREE_ROOT` rejects relative paths, NUL bytes, symlink or junction roots, and roots at or inside the repository. The `agent-team-<member>-*/{worktree,hooks}` layout remains compatible with `worktree-merge.ts` cleanup and garbage collection. `active-workspace.ts` prevents managed checkouts from replacing the primary workspace record without pulling Git tooling into lightweight hook bundles. Unless a root is already configured, Vitest uses a temporary `AGENT_TEAM_WORKTREE_ROOT` and removes it on teardown.
+- **Release metadata**: Synchronized version declarations to `1.4.1`.
+
 ## 1.4.0
 
 These are the changes in 1.4.0. See [GitHub Releases](https://github.com/rein1t/agy-agent-team/releases) for the release date and official status.
