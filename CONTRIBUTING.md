@@ -2,6 +2,56 @@
 
 <p><strong>English</strong> &nbsp;·&nbsp; <a href="i18n/zh-CN/CONTRIBUTING.md">简体中文</a> &nbsp;·&nbsp; <a href="README.md">Back to home</a></p>
 
+## 3-minute External Contributor Quick Start
+
+This guide covers code, documentation, and workflow contributions. It ships with the source only, not in the prebuilt ZIP or tar.gz archives. You do not need to change live service settings or connect real services to contribute.
+
+### Prerequisites
+
+- Node.js >= 22.19.0
+- Git
+- Python 3.11+
+
+### Quick Start
+
+1. Fork the repository on GitHub and clone your fork. From the root of a clean, unshared checkout, start a short-lived branch instead of editing `main` directly:
+
+   ```sh
+   git switch -c fix/short-topic
+   npm ci
+   ```
+
+2. Make a focused change, then run the TypeScript checks, build, full test suite, and bilingual checks together:
+
+   ```sh
+   npm run check
+   ```
+
+3. If you change `scripts/` or packaging, also run the Python workflow tests (standard library only):
+
+   ```sh
+   python -B -m unittest discover -s scripts/tests -p "test_*.py"
+   ```
+
+### Project Layout
+
+- `mcp-server/src/`, `mcp-server/ui/`, `mcp-server/tests/`: MCP server, board UI, and tests.
+- `scripts/`, `.github/workflows/`: build, verification, packaging, and CI workflows.
+- `README.md`, `i18n/zh-CN/`: English project docs at the root and Simplified Chinese counterparts.
+
+### Key Conventions
+
+- **Privacy:** Use synthetic test data and dummy credentials. Never use real keys, models, boards, or user data for tests. Do not commit secrets, `.local/`, or `.worktrees/`. Sanitize logs and screenshots before sharing.
+- **Bilingual changes:** Keep English and Simplified Chinese docs and UI copy in sync; run `npm run check:i18n` for the UI dictionaries.
+- **CSS budget:** Keep `mcp-server/ui/liquid-glass.css` LF-only and at most 40 KiB (40,960 bytes).
+- **Commits and releases:** Use [Conventional Commits](https://www.conventionalcommits.org/) (for example, `fix: clarify board status`). Leave release version bumps to maintainers unless explicitly requested.
+
+### Submitting a PR
+
+Open a pull request from your branch to `main`. Link any related issue, explain what changed and why, and include your OS, Node.js version, and check results (or why any check was not run). A maintainer reviews and merges after verification. Report suspected vulnerabilities privately as described in [the security policy](SECURITY.md), not in an issue or PR.
+
+<details><summary><strong>Maintainer & Multi-Agent Worktree Isolation Policy (click to expand)</strong></summary>
+
 This guide is for contributors submitting code, documentation, or workflow changes to this repository. `main` is the stable mainline: do not work directly on `main`. Make changes on short-lived branches, go through read-only verification and independent review, and have an authorized maintainer merge them. Contributing does not require modifying live service settings, and you must not use real credentials, models, boards, or user data for testing.
 
 This document describes repository conventions and command entry points; it does not mean that CI, packaging, or release workflows have already passed verification in any environment. Actual status is determined by the workflows, scripts, and the latest CI or task records. `CONTRIBUTING.md` (English) and `i18n/zh-CN/CONTRIBUTING.md` (Simplified Chinese) ship with the source repository only and are not included in the prebuilt ZIP or tar.gz archives.
@@ -108,7 +158,7 @@ The workflows and scripts in the repository define these interfaces. This guide 
 
 ### CI (Read-Only)
 
-`.github/workflows/ci.yml` runs on `pull_request`, pushes to `main`, and `workflow_dispatch`. `windows-latest` is the primary target, and `ubuntu-latest` is an equally visible compatibility verification without soft failures; neither may be skipped or have failures swallowed. Both platforms run version checking, `npm ci`, `npm run typecheck`, `npm run build`, `npm test`, and the workflow tests above in order, followed by packaging and four-asset verification:
+`.github/workflows/ci.yml` runs on `pull_request`, pushes to `main`, and `workflow_dispatch`. `windows-latest` is the primary target, and `ubuntu-latest` is an equally visible compatibility verification without soft failures; neither may be skipped or have failures swallowed. Both platforms run version checking, `npm ci`, `npm run typecheck`, `npm run build`, `npm run check:i18n`, `npm test`, and the workflow tests above in order, followed by packaging and four-asset verification:
 
 ```powershell
 python -B scripts/package_release.py --output artifacts/release
@@ -177,3 +227,5 @@ GitHub repository variables are read when a run is queued, so subsequent changes
    ```
 
 4. Without authorization, never delete any files, directories, worktrees, branches, temporary verification leftovers, caches, or someone else's changes; do not substitute confirmation with commands such as `git reset --hard`, `git clean -fdx`, `git worktree remove --force`, or `git branch -D`. The plugin runtime's cleanup rules for its own worktrees do not apply to manual worktrees or verification leftovers.
+
+</details>
