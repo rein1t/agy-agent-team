@@ -2,6 +2,56 @@
 
 <p><a href="../../CONTRIBUTING.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="README.md">返回首页</a></p>
 
+## 3 分钟外部贡献者快速入门
+
+本指南适用于代码、文档和流程改动，仅随源码分发，不包含在预构建 ZIP 或 tar.gz 归档中。参与贡献无需修改线上服务设置，也无需连接真实服务。
+
+### 前置条件
+
+- Node.js >= 22.19.0
+- Git
+- Python 3.11+
+
+### 快速开始
+
+1. 在 GitHub 上 fork 本仓库，然后克隆你的 fork。在干净、未共享的 checkout 根目录新建短分支，不直接修改 `main`：
+
+   ```sh
+   git switch -c fix/short-topic
+   npm ci
+   ```
+
+2. 完成聚焦于单一目标的改动，然后一次运行 TypeScript 检查、构建、全量测试和双语检查：
+
+   ```sh
+   npm run check
+   ```
+
+3. 如果修改了 `scripts/` 或打包流程，再运行 Python 流程测试（仅使用标准库）：
+
+   ```sh
+   python -B -m unittest discover -s scripts/tests -p "test_*.py"
+   ```
+
+### 项目结构
+
+- `mcp-server/src/`、`mcp-server/ui/`、`mcp-server/tests/`：MCP 服务端、看板界面和测试。
+- `scripts/`、`.github/workflows/`：构建、验证、打包和 CI 工作流。
+- `README.md`、`i18n/zh-CN/`：根目录下的英文项目文档及对应的简体中文文档。
+
+### 关键约定
+
+- **隐私：** 使用模拟测试数据和占位凭据，不要使用真实密钥、模型、看板或用户数据做测试。不要提交密钥、`.local/` 或 `.worktrees/`。分享日志和截图前先脱敏。
+- **双语同步：** 保持英文和简体中文文档及界面文案同步；运行 `npm run check:i18n` 检查界面词典。
+- **CSS 体积预算：** `mcp-server/ui/liquid-glass.css` 只使用 LF 换行，且不得超过 40 KiB（40,960 字节）。
+- **提交与发布：** 使用 [Conventional Commits](https://www.conventionalcommits.org/)（例如 `fix: clarify board status`）。除非有明确要求，发布版本号由维护者更新。
+
+### 提交 PR
+
+从你的分支向 `main` 发起 PR，关联相关议题，说明改了什么及原因，并提供操作系统、Node.js 版本和检查结果（或未运行的原因）。验证后由维护者复核并合入。发现疑似漏洞时，请按[安全政策](../../SECURITY.md)私下报告，不要提交公开议题或 PR。
+
+<details><summary><strong>维护者与多 Agent 并行工作树隔离规范（点击展开）</strong></summary>
+
 本指南面向在本仓库提交代码、文档或流程改动的协作者。`main` 是稳定主线：不在 `main` 直接施工，改动走短分支，经过只读验证与独立复核，再由获授权者合入。参与贡献不需要修改线上服务配置，也不得使用真实凭据、模型、看板或用户数据进行测试。
 
 本文描述仓库约定和命令入口，不表示 CI、打包或发布流程已经在任何环境验证通过；实际状态以工作流、脚本和最新 CI／任务记录为准。`CONTRIBUTING.md`（英文）与 `i18n/zh-CN/CONTRIBUTING.md`（中文）均随源码分发，不放入预构建 ZIP 或 tar.gz。
@@ -109,7 +159,7 @@ python -B -m unittest discover -s scripts/tests -p "test_*.py"
 
 ### CI（只读）
 
-`.github/workflows/ci.yml` 在 `pull_request`、推送到 `main` 和 `workflow_dispatch` 时运行。`windows-latest` 是主要目标，`ubuntu-latest` 是结果同样可见、不软失败的兼容验证，两者都不得跳过或吞掉失败。两个平台依次执行版本检查、`npm ci`、`npm run typecheck`、`npm run build`、`npm test`、上面的流程测试，并依次执行打包与四件资产核对：
+`.github/workflows/ci.yml` 在 `pull_request`、推送到 `main` 和 `workflow_dispatch` 时运行。`windows-latest` 是主要目标，`ubuntu-latest` 是结果同样可见、不软失败的兼容验证，两者都不得跳过或吞掉失败。两个平台依次执行版本检查、`npm ci`、`npm run typecheck`、`npm run build`、`npm run check:i18n`、`npm test`、上面的流程测试，并依次执行打包与四件资产核对：
 
 ```powershell
 python -B scripts/package_release.py --output artifacts/release
@@ -178,3 +228,5 @@ GitHub 仓库变量在运行排队时读取，后续修改不会追溯改变已�
    ```
 
 4. 未获授权，禁止删除任何文件、目录、工作树、分支、临时验证残留、缓存或他人的改动；不得用 `git reset --hard`、`git clean -fdx`、`git worktree remove --force`、`git branch -D` 等命令代替确认。插件运行时对其自身工作树的清理规则，不适用于人工工作树和验证残留。
+
+</details>

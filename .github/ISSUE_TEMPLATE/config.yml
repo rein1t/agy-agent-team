@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private Security Vulnerability Report
+    url: https://github.com/rein1t/agy-agent-team/security/advisories/new
+    about: Report suspected vulnerabilities privately. Do not open a public issue or pull request.
+  - name: Releases & Prebuilt Archives
+    url: https://github.com/rein1t/agy-agent-team/releases
+    about: Find versioned releases, checksums, and prebuilt ZIP and tar.gz archives.

@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a reproducible problem with Agent Team.
+labels: ["bug"]
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not paste API keys, tokens, private paths, or user data.
+        Report vulnerabilities through [Private Security Vulnerability Report](https://github.com/rein1t/agy-agent-team/security/advisories/new) instead.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: List the smallest set of steps that reproduces the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Ubuntu / Debian)
+        - Linux (Other)
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - AGY Market
+        - Prebuilt ZIP (agent-team-vX.Y.Z.zip)
+        - Prebuilt tar.gz (agent-team.tar.gz)
+        - Built from source (git clone + npm run build)
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Plugin / Node.js / Antigravity versions
+      description: Include the version of each component; mark any unknown version as unknown.
+      placeholder: |
+        Plugin:
+        Node.js:
+        Antigravity:
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove API keys, tokens, private paths, and user data before pasting text or attaching files.

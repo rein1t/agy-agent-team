@@ -11,7 +11,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --project tsconfig.ui.json --noEmit",
     "build": "npm run typecheck && node scripts/build.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:i18n": "node scripts/verify-i18n.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run check:i18n"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.8.0",
